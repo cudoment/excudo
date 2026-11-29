@@ -13,7 +13,12 @@
 
 ### Release
 
+- Write the 0.9.1 notes
 - Raise the install ranges to 0.9.1
+
+### Test
+
+- Keep the sent-change tests independent of the calendar date
 
 ## 0.9.0
 

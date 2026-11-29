@@ -418,11 +418,14 @@ test("going back to the state the memo has drops the change, and the checkbox ch
   assert.equal(page.requests.filter((request) => request.method === "POST")[0].body.entries.length, 2, "changes chosen within a moment go together")
 })
 
+// A sent change is dropped after a month, so these stamp it from the clock, not a fixed date.
+const justNow = new Date(Date.now() - 3600000).toISOString()
+
 test("a change the memo has is let go: by its id in the website, or by the state the page now shows", async () => {
   const entries = [
-    { id: "applied-01", kind: "task", page: "notes/Work.md", line: 3, hash: "aaaaaaaaaa", from: "TODO", to: "DOING", at: "2026-10-28T01:00:00.000Z", sent: 3 },
-    { id: "shown-0001", kind: "task", page: "notes/Work.md", line: 4, hash: "bbbbbbbbbb", from: "TODO", to: "DONE", at: "2026-10-28T01:00:00.000Z", sent: 3 },
-    { id: "waits-0001", kind: "task", page: "notes/Elsewhere.md", line: 9, hash: "dddddddddd", from: "TODO", to: "DONE", at: "2026-10-28T01:00:00.000Z", sent: 3 },
+    { id: "applied-01", kind: "task", page: "notes/Work.md", line: 3, hash: "aaaaaaaaaa", from: "TODO", to: "DOING", at: justNow, sent: 3 },
+    { id: "shown-0001", kind: "task", page: "notes/Work.md", line: 4, hash: "bbbbbbbbbb", from: "TODO", to: "DONE", at: justNow, sent: 3 },
+    { id: "waits-0001", kind: "task", page: "notes/Elsewhere.md", line: 9, hash: "dddddddddd", from: "TODO", to: "DONE", at: justNow, sent: 3 },
   ]
   const page = taskPage({ data: { ...withInbox, applied: ["applied-01"] }, storage: { "excudo-memo:t:outbox": JSON.stringify({ entries }) } })
   await page.wait()
@@ -509,8 +512,8 @@ test("a state chosen on another device shows here too, and a choice here goes on
 })
 
 test("what the memo took since the page was built shows as taken, until a build names it", async () => {
-  const kept = { id: "mine-00001", kind: "task", page: "notes/Work.md", line: 4, hash: "bbbbbbbbbb", from: "DONE", to: "TODO", at: "2026-10-28T01:00:00.000Z", sent: 6 }
-  const lost = { id: "lost-00001", kind: "task", page: "notes/Work.md", line: 3, hash: "aaaaaaaaaa", from: "TODO", to: "DONE", at: "2026-10-28T01:00:00.000Z", sent: 7 }
+  const kept = { id: "mine-00001", kind: "task", page: "notes/Work.md", line: 4, hash: "bbbbbbbbbb", from: "DONE", to: "TODO", at: justNow, sent: 6 }
+  const lost = { id: "lost-00001", kind: "task", page: "notes/Work.md", line: 3, hash: "aaaaaaaaaa", from: "TODO", to: "DONE", at: justNow, sent: 7 }
   const changes = [held("mine-00001", 4, "bbbbbbbbbb", "DONE", "TODO", "applied", 6), held("lost-00001", 3, "aaaaaaaaaa", "TODO", "DONE", "closed", 7)]
   const page = taskPage({ storage: { "excudo-memo:t:outbox": JSON.stringify({ entries: [kept, lost] }) }, state: () => ({ changes, appliedAt: "2026-10-28T01:05:00Z", sync: null }) })
   await page.wait(); await page.wait()
