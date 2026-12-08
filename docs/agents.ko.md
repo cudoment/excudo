@@ -103,6 +103,9 @@ import가 실패하거나 값이 다르면 원문을 복원하고 필요한 수�
 `excudo instructions`는 `AGENTS.md`에서 작업 폴더 스킬로 옮길 절차를 보고합니다.
 보고 명령은 한도를 넘어도 파일을 읽기만 합니다.
 기본 한도는 줄바꿈을 포함한 32,768바이트이며 목표 크기는 한도의 85%입니다.
+이 기본값은 Codex에 맞춘 것입니다. Codex는 프로젝트 지침을 앞의 32 KiB(32,768바이트)까지만 읽고 나머지를 버리며, Claude Code는 파일 전체를 읽습니다.
+한도가 32,768바이트보다 크거나 파일이 그보다 크면 `excudo check`에 `instructions-codex` 알림이, `excudo instructions`에 안내 한 줄이, JSON 보고서에 `aboveCodex`와 `codexReason` 필드가 추가됩니다.
+이 알림은 `instructions --check`의 종료 코드를 바꾸지 않습니다.
 `instructions: { limit: 65536, target: 49152, auto: false, keep: ["항상", "프로젝트 > 안전"] }`으로 값을 정합니다.
 `target`은 한도보다 작은 0 이상의 정수이며 `null`이면 기본값을 씁니다.
 

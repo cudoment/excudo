@@ -84,7 +84,7 @@ Follow the first incomplete step from the report.
 2. For a new workspace, ask its location and language (`en` or `ko`) if unknown. Install once:
 
    ```sh
-   npx -y excudo@^0.9.1 init <folder> --locale <en|ko>
+   npx -y excudo@^0.10.0 init <folder> --locale <en|ko>
    ```
 
    If `EXCUDO_PACKAGE` is set, use its local folder or tarball instead:
@@ -128,16 +128,20 @@ Follow the first incomplete step from the report.
    npx --no-install excudo site setup
    ```
 
-   It installs what is missing (the exporter, the Vercel CLI), writes the website, and opens Vercel's
-   device login: tell the owner first that a page opens where they log in and allow the device. Then
-   it creates and links a project, sets Vercel Authentication to guard every deployment, publishes,
-   and opens the address with a code a phone can scan. It waits up to ten minutes for the approval;
-   run it again to continue. Add `site` to `excudo.config.mjs` so `build` and `save` keep the website
-   current (`site: {}`; `journals: true` adds the journals, `publish: { project: "…" }` names the
-   project, `publish: { open: [command] }` opens links the owner's way), and have the owner's
-   schedule run `npx --no-install excudo site publish`, which exits 75 while the owner has something
-   to do first. Without a host, `npx --no-install excudo site --open` writes the website and opens it
-   on this computer.
+   It installs what is missing or older than the engine's (the exporter, the Vercel CLI), writes the
+   website, and opens Vercel's device login: tell the owner first that a page opens where they log in
+   and allow the device. Then it creates and links a project, sets Vercel Authentication to guard
+   every deployment, publishes, schedules keeping the website current, and opens the address with a
+   code a phone can scan. It waits up to ten minutes for the approval; run it again to continue. Add
+   `site` to `excudo.config.mjs` so `build` and `save` keep the website current (`site: {}`;
+   `journals: true` adds the journals, `publish: { project: "…" }` names the project, `publish: {
+   open: [command] }` opens links the owner's way). On macOS setup schedules `npx --no-install excudo
+   site pull --scheduled` every minute (a LaunchAgent), which publishes the memo's new commits at most
+   every 15 minutes and records its runs; elsewhere it prints that command for the owner's scheduler.
+   When the owner's own schedule publishes instead, set `publish: { schedule: false }` and have it run
+   `npx --no-install excudo site publish`, which exits 75 while the owner has something to do first.
+   Without a host, `npx --no-install excudo site --open` writes the website and opens it on this
+   computer.
 
    The website folder lies outside the graph and is replaced whole, and `check` names a query the
    website cannot show (`query-unsupported`). Never enter a credential for the owner; the CLI keeps
@@ -155,14 +159,15 @@ Follow the first incomplete step from the report.
      Repository access, generates the token and copies it. On Vercel's, the owner adds
      `EXCUDO_INBOX_TOKEN` with the token as its value for Production and saves. Setup waits up to 15
      minutes, then publishes so the inbox function has the token.
-   - On macOS it schedules `npx --no-install excudo site pull` every minute (a LaunchAgent); elsewhere
-     it prints the command for the owner's scheduler. A workspace whose own schedule runs `site pull`
-     sets `inbox: { schedule: false }`.
+   - The schedule above (`site pull --scheduled`) brings the changes in too. A workspace whose own
+     schedule runs `site pull` sets `inbox: { schedule: false }`.
 
    For a dashboard at the top of the website's Home (links that open in a new tab, a board that shows
    a node's body to edit and save, numbers on open tasks, finished tasks, agents and scheduled runs),
    add `dashboard: { sections: [...] }` to `site` with the sections the owner wants, in their order,
-   as "A dashboard on Home" in the engine's docs/website.md shows. The board needs the inbox and a node of its
+   as "A dashboard on Home" in the engine's docs/website.md shows; `dashboard: true` gives the four
+   statistics alone, with nothing of the owner's own to ask. For a page of how the work stands, a view
+   with a `status` fence shows the scheduled runs, the queue, the skills' checks and the sources. The board needs the inbox and a node of its
    own (`page`); ask the owner where it goes before making a new top node.
 
    The owner makes and pastes the token; never enter, copy or store it. `site pull` brings the changes

@@ -321,6 +321,23 @@
     })
   })
 
+  // The browser's own bars (an installed app's status and navigation bars, a window's title bar) take
+  // the page's theme colour. The page names one for a light and one for a dark system before this runs;
+  // from here on they are the colour of the page's own background, also when the reader chose a theme.
+  var themeMetas = Array.prototype.slice.call(document.querySelectorAll("meta[name=\"theme-color\"]"))
+  var paintBars = function () {
+    var colour = window.getComputedStyle && window.getComputedStyle(document.documentElement).backgroundColor
+    if (!colour || colour === "transparent" || /^rgba\(.*,\s*0\)$/.test(colour)) return
+    themeMetas.forEach(function (meta) { meta.setAttribute("content", colour) })
+  }
+  if (themeMetas.length) {
+    paintBars()
+    if (window.MutationObserver) new window.MutationObserver(paintBars).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+    var schemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null
+    if (schemeQuery && schemeQuery.addEventListener) schemeQuery.addEventListener("change", paintBars)
+    else if (schemeQuery && schemeQuery.addListener) schemeQuery.addListener(paintBars)
+  }
+
   // The sidebar's list of documents: the same on every page, so its folds are kept once for the whole
   // site, apart for a narrow screen and a wide one. On a narrow screen every group starts folded, so the
   // list stays short above or behind the page; on a wide one the top groups keep the way the site was

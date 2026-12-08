@@ -24,15 +24,20 @@ site: {
 },
 ```
 
-Install the exporter once (`CUDOC_SKIP_BROWSER_DOWNLOAD=1 npm install cudoc-export@^1.0.0`; the
-engine loads it only when a website is written) and run `excudo site`, with `--open` to open its
-Home. A page's sections (query results, the tree below a node) start folded, so a page reads as
+Install the exporter once (`CUDOC_SKIP_BROWSER_DOWNLOAD=1 npm install cudoc-export@^1.2.0`; the
+engine loads it only when a website is written, and `site setup` installs it or brings an older one up
+to this version) and run `excudo site`, with `--open` to open its Home. A page's sections (query results, the tree below a node) start folded, so a page reads as
 its titles first. A small runtime on every page searches the nodes and shows on Home where you left
 off. On a wide screen the list of documents on the side is open only along the way to the page; on a
 narrow one it leaves the page, and a floating button opens it as a panel over the page, folded, which
 closes again by a tap beside it, Escape or a link. Its own buttons fold or unfold it all. The device
 remembers what you opened. The runtime needs no server, and the page's policy allows none but the
-website's own inbox, when it has one (see below). `check` names a query the website cannot show (`query-unsupported`): it reads
+website's own inbox, when it has one (see below). A website of pages is an app as well: it carries a web
+app manifest named by `title` and its icons, so Chrome and other browsers offer to install it in its own
+window, and every page asks for the manifest with the login a protected website needs. The bars around
+the installed app (a phone's status and navigation bars, a window's title bar) take the page's background
+in the light or dark theme it shows. The manifest names no theme colour, because Chrome on Android would
+paint the navigation bar with it in the dark theme too. The app starts on the icon's own dark colour. `check` names a query the website cannot show (`query-unsupported`): it reads
 `and`, `or`, `not`, `task`, `[[page]]`, `"text"` and `(page "name")`. Where the folder goes from there
 is yours, or the engine publishes it under your own login, as the next section shows.
 
@@ -45,12 +50,14 @@ to open it on a phone:
 npx --no-install excudo site setup
 ```
 
-It installs what is missing (the exporter, the Vercel CLI) and writes the website. Then it opens
+It installs what is missing or too old (the exporter, the Vercel CLI) and writes the website. Then it opens
 Vercel's device login in your browser and waits until you allow it there. It creates and links a
 project (the folder's name plus `-memo`, or `--project <name>`), sets Vercel Authentication to guard
-every deployment, the production address too, and publishes. Last, it opens the address, copies it
-and prints the code. A free Vercel account serves it; Vercel's Hobby plan is for personal use. Run
-it again and it passes over what is done.
+every deployment, the production address too, and publishes. It schedules keeping the website current
+(below). Last, it opens the address, copies it and prints the code.
+
+A free Vercel account serves it; Vercel's Hobby plan is for personal use. Run it again and it passes
+over what is done.
 
 Afterwards `excudo site publish` writes the website and publishes it when something changed. It
 publishes nothing while the protection covers less than every deployment, and exits 75 when you
@@ -58,6 +65,16 @@ have something to do first, so a schedule can call it and try again later. `excu
 opens the address again with its code; `excudo site status` shows the login, the project, the
 protection and the last publishing. The CLI keeps its own login: the engine enters and stores no
 credential, and keeps git from sending your last commit's message and author with a deployment.
+
+Setup keeps the website current by itself. On macOS it schedules `excudo site pull --scheduled` every
+minute (a LaunchAgent); elsewhere it prints that command for your scheduler. The run publishes the
+memo's new commits, at most every 15 minutes so that a run of saves makes one deployment, and with an
+inbox it brings the website's changes in as well (below).
+
+It records in `excudo runs`, as the step Website, each run that took changes or published and each
+change of its outcome, so the dashboard's runs and a view's `status` fence show it. A memo outside git is published by `site publish` alone.
+When a schedule of your own publishes the website, set `publish: { schedule: false }`. `site status`
+shows the schedule, and `EXCUDO_PUBLISH_EVERY` changes the interval, in seconds.
 
 Host queries stop after 60 seconds; deployments and setup's package installs stop after 10 minutes.
 `EXCUDO_HOST_TIMEOUT` changes the query limit and `EXCUDO_DEPLOY_TIMEOUT` changes the deployment limit, both in seconds.
@@ -80,6 +97,7 @@ site: {
     open: ["node", "tab.mjs"],   // opens a link given last, with EXCUDO_LINK=login|site|dashboard; the browser by default
     close: ["node", "tab.mjs", "close"], // closes the login page by the first line open printed
     copy: true,                  // copy the address when opening it
+    schedule: true,              // setup schedules site pull --scheduled; false when your own schedule publishes
   },
 },
 ```
@@ -120,8 +138,8 @@ Then two pages open.
 GitHub's page comes filled in: pick that repository under Repository access,
 generate the token and copy it. On Vercel's, add `EXCUDO_INBOX_TOKEN` with the token as its value
 for Production and save. Setup waits until the variable shows (it reads its name, never its value),
-publishes, and on macOS schedules `site pull` every minute; elsewhere it prints the command for your
-scheduler. A token you change later is noticed by the next publishing, which deploys again.
+publishes, and schedules `site pull --scheduled` as above, which now brings the changes in too. A token
+you change later is noticed by the next publishing, which deploys again.
 
 `excudo site pull` brings the changes in. It reads the inbox's open issues, takes them every five
 minutes, or at once when a page asked or with `--now`, and commits your own edits of those pages
@@ -150,6 +168,8 @@ batch, a list of batches, or issues as `gh issue list --json number,body` prints
 `dashboard` puts a dashboard at the top of the website's Home, above your own Home. List the sections
 you want, in the order you want them; each is a fold, open unless `open: false`, whose title line
 carries its numbers, and the device remembers how you leave it. Without the setting Home is as it was.
+`dashboard: true` gives the four statistics (open tasks, finished tasks, the agents and the scheduled
+runs) in one fold titled Statistics, which needs nothing of your own.
 
 ```js
 site: {

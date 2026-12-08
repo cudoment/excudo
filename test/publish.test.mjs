@@ -6,7 +6,8 @@ import { test as nodeTest } from "node:test"
 // These fixtures launch POSIX executables directly; Windows cannot execute their shebangs.
 const test = process.platform === "win32" ? nodeTest.skip : nodeTest
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { publishOf, publishSite, publishState, publishStatus, setupSite } from "../src/index.mjs"
+import { publishOf, publishSite, publishState, publishStatus, runRecords, setupSite } from "../src/index.mjs"
+import { pullInbox } from "../src/pull.mjs"
 import { ghRun, hostRun, hostTimeout, isNetworkFailure } from "../src/github.mjs"
 import { fakeGh, put, tempDir, withEnv, workspace } from "./helpers.mjs"
 
@@ -127,10 +128,14 @@ test("the publishing settings default to a project named after the folder and a 
   assert.equal(settings.project, `${basename(ws.root).toLowerCase()}-memo`)
   assert.equal(settings.path, join(ws.root, ".excudo/publish"))
   assert.equal(settings.copy, true)
+  assert.equal(settings.schedule, true, "setup schedules keeping the website current unless the owner's own schedule does")
+  assert.equal(publishOf(await memo({ schedule: false })).schedule, false)
+  assert.equal(publishOf(await memo(undefined, { inbox: { schedule: false } })).schedule, false, "an inbox brought in by the owner's own schedule")
+  assert.equal(publishOf(await memo(undefined, { inbox: true })).schedule, true)
   for (const [publish, field] of [
     [{ host: "netlify" }, "publish.host"], [{ project: "My Memo" }, "publish.project"], [{ project: "a---b" }, "publish.project"],
     [{ dir: "notes/out" }, "publish.dir"], [{ dir: "." }, "publish.dir"], [{ open: "open" }, "publish.open"], [{ close: [] }, "publish.close"],
-    [{ copy: "yes" }, "publish.copy"], [{ token: "x" }, "publish.token"], [{ dir: ".excudo" }, "publish.dir"],
+    [{ copy: "yes" }, "publish.copy"], [{ token: "x" }, "publish.token"], [{ dir: ".excudo" }, "publish.dir"], [{ schedule: "no" }, "publish.schedule"],
   ]) {
     const bad = await memo(publish)
     assert.throws(() => publishOf(bad), new RegExp(field.replace(".", "\\.")), JSON.stringify(publish))
@@ -215,7 +220,12 @@ test("setup takes a new owner from nothing to a guarded, published and opened we
   const state = publishState(ws)
   assert.equal(state.url, "https://memo.vercel.app")
   assert.equal(state.deployment, "https://memo-d1-team.vercel.app")
-  assert.match(said.join("\n"), /\[1\/5\] The website[\s\S]*\[5\/5\] Publish and open[\s\S]*Published: https:\/\/memo\.vercel\.app[\s\S]*Address: https:\/\/memo\.vercel\.app/)
+  assert.match(said.join("\n"), /\[1\/6\] The website[\s\S]*\[5\/6\] Publish and open[\s\S]*Published: https:\/\/memo\.vercel\.app[\s\S]*\[6\/6\] Keeping the website current[\s\S]*publishes the memo's new commits[\s\S]*Address: https:\/\/memo\.vercel\.app/)
+  // Without an inbox too, this computer keeps the website current: site pull --scheduled every minute.
+  const agent = readdirSync(process.env.EXCUDO_LAUNCH_AGENTS).map((name) => readFileSync(join(process.env.EXCUDO_LAUNCH_AGENTS, name), "utf8"))
+    .find((text) => text.includes(`<string>${ws.root}</string>`))
+  assert.match(agent, /<string>site<\/string><string>pull<\/string><string>--scheduled<\/string><string>--root<\/string>/)
+  assert.equal(publishStatus(ws).schedule, "installed")
   // Again: nothing changed, so no deployment; forced, or with a changed memo, a new one.
   await withCli(host.cli, () => {
     assert.deepEqual(publishSite(ws), { code: 0, published: false, url: "https://memo.vercel.app" })
@@ -272,7 +282,7 @@ test("another project is published anew, and status says where publishing stands
   const status = await withCli(host.cli, () => publishStatus(ws))
   assert.deepEqual({ ...status, at: Boolean(status.at) }, {
     host: "vercel", cli: true, user: "owner", project: { name: "memo", id: "prj_2" }, protection: "all", url: "https://memo.vercel.app",
-    deployment: "https://memo-d2-team.vercel.app", at: true, dir: status.dir, log: status.log, inbox: null, protectionAt: status.protectionAt, reachable: true,
+    deployment: "https://memo-d2-team.vercel.app", at: true, schedule: "missing", dir: status.dir, log: status.log, inbox: null, protectionAt: status.protectionAt, reachable: true,
   })
 })
 
@@ -511,6 +521,42 @@ test("with an inbox the publishing folder holds the inbox functions: they keep a
   }
 })
 
+test("as the schedule, site pull publishes the memo's new commits at most every interval, without an inbox too, and records what it did", async () => {
+  const host = fake()
+  const ws = await memo(host.publish)
+  const git = (...args) => spawnSync("git", ["-C", ws.root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" })
+  writeFileSync(join(ws.root, ".gitignore"), ".excudo/\nnode_modules\n")
+  git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "start")
+  assert.equal((await withCli(host.cli, () => setupSite(ws))).code, 0)
+  assert.equal(publishState(ws).head, git("rev-parse", "HEAD").stdout.trim(), "the publishing knows the commit it was written at")
+  const scheduled = (every = "0") => withEnv({ EXCUDO_PUBLISH_EVERY: every }, () => withCli(host.cli, () => pullInbox(ws, { scheduled: true })))
+  const change = (text) => { put(ws.root, "Work.md", `# Work\n${text}\n\n- TODO Ship the site\n`); git("commit", "-q", "-am", text) }
+  // Nothing new since setup published it.
+  assert.deepEqual(await scheduled(), { code: 0, reason: "no-inbox" })
+  assert.equal(host.account().deploys, 1)
+  // A new commit is published, once.
+  change("Current work, changed.")
+  assert.deepEqual(await scheduled(), { code: 0, reason: "no-inbox", publish: "published" })
+  assert.equal(host.account().deploys, 2)
+  assert.equal((await scheduled()).publish, undefined)
+  // Within the interval a new commit waits for the next run after it.
+  change("Changed again.")
+  assert.equal((await scheduled("900")).publish, undefined)
+  assert.equal(host.account().deploys, 2)
+  // Without the scheduled flag, site pull publishes nothing of the memo's own.
+  assert.deepEqual(await withEnv({ EXCUDO_PUBLISH_EVERY: "0" }, () => withCli(host.cli, () => pullInbox(ws))), { code: 0, reason: "no-inbox" })
+  // A publishing that has to wait is recorded once, not every minute.
+  host.account({ user: null })
+  assert.deepEqual(await scheduled(), { code: 75, reason: "not-logged-in", publish: "not-logged-in" })
+  assert.equal((await scheduled()).publish, "not-logged-in")
+  // The runs: the first quiet run, the publishing, the wait; the runs that only waited left nothing.
+  const runs = runRecords(ws, { days: 1 }).reverse().map((run) => [run.step, run.status, run.detail ?? null])
+  assert.deepEqual(runs, [["Website", "ok", null], ["Website", "ok", "website published"], ["Website", "deferred", "not-logged-in"]])
+  host.account({ user: "owner" })
+  assert.equal((await scheduled()).publish, "published")
+  assert.deepEqual(runRecords(ws, { days: 1 })[0].detail, "website published")
+})
+
 test("with inbox: true, setup logs in to GitHub, makes the private repository, waits for the token on Vercel, publishes and schedules site pull", async () => {
   const host = fake()
   const ws = await memo(host.publish, { inbox: true })
@@ -533,7 +579,7 @@ test("with inbox: true, setup logs in to GitHub, makes the private repository, w
   assert.deepEqual(["target_name", "issues", "expires_in"].map((key) => page.searchParams.get(key)), ["owner", "write", "366"])
   assert.ok(links.some((link) => link.purpose === "dashboard" && link.url === `https://vercel.com/team/${project}/settings/environment-variables`))
   assert.deepEqual(links.filter((link) => link.purpose === "login" && link.action === "open").map((link) => link.url), ["https://vercel.com/oauth/device?user_code=ABCD-EFGH", "https://github.com/login/device"])
-  assert.match(said.join("\n"), /\[5\/8\] The inbox[\s\S]*\[6\/8\] The inbox's token[\s\S]*\[7\/8\] Publish[\s\S]*\[8\/8\] Bringing the changes in/)
+  assert.match(said.join("\n"), /\[5\/8\] The inbox[\s\S]*\[6\/8\] The inbox's token[\s\S]*\[7\/8\] Publish[\s\S]*\[8\/8\] Keeping the website current[\s\S]*brings the website's changes in/)
   // Published with the inbox function, which knows its repository; the deployment knows the token.
   assert.deepEqual(publishState(ws).inbox, { repo, tokenAt: 1000 })
   assert.match(readFileSync(join(ws.root, ".excudo/publish/api/_inbox.mjs"), "utf8"), new RegExp(`"repo":"${repo}"`))
@@ -541,7 +587,7 @@ test("with inbox: true, setup logs in to GitHub, makes the private repository, w
   // (Other tests of this file schedule their own websites in the same folder.)
   const plist = readdirSync(process.env.EXCUDO_LAUNCH_AGENTS).map((name) => readFileSync(join(process.env.EXCUDO_LAUNCH_AGENTS, name), "utf8"))
     .find((text) => text.includes(`<string>${ws.root}</string>`))
-  assert.match(plist, /<string>site<\/string><string>pull<\/string><string>--root<\/string>/)
+  assert.match(plist, /<string>site<\/string><string>pull<\/string><string>--scheduled<\/string><string>--root<\/string>/)
   assert.match(plist, /<key>StartInterval<\/key><integer>60<\/integer>/)
   const status = await withEnv({ EXCUDO_GH: gh.path }, () => withCli(host.cli, () => publishStatus(ws)))
   assert.deepEqual(status.inbox, { repo, token: true, tokenAt: 1000, schedule: "installed" })

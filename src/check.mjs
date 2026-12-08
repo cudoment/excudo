@@ -111,6 +111,7 @@ export async function check(ws, { now = new Date(), prepared, graph = walkGraph(
   const budget = { ...instructions, blocked: instructions.targetBlocked ? " " + instructionsBlockedNotice(ws, instructions) : "" }
   if (instructions.over) add("warning", "instructions-size", "AGENTS.md", budget, { file: "AGENTS.md", line: 1 })
   else if (instructions.aboveTarget) add("note", "instructions-target", "AGENTS.md", budget, { file: "AGENTS.md", line: 1 })
+  if (instructions.aboveCodex) add("note", "instructions-codex", "AGENTS.md", { ...budget, codex: format(ws.labels.messages[`instructions-codex-${instructions.codexReason}`], instructions) }, { file: "AGENTS.md", line: 1 })
 
   const { pages, folders } = graph
   const byName = new Map()

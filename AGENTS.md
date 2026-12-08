@@ -58,7 +58,8 @@ personal project.
 - `src/site.mjs` writes the memo as a website with cudoc-export (`site`), outside the graph: it writes a
   copy of the graph in standard Markdown (`src/dialects/html.mjs` turns outliner syntax into links,
   checkboxes, dates and notes; `src/queries.mjs` evaluates `{{query}}` macros), lets cudoc render it,
-  then adds the memo's index and the page runtime from `assets/` (`src/site-runtime.mjs`). The
+  then adds the memo's index and the page runtime from `assets/` (`src/site-runtime.mjs`), and a web
+  app manifest with icons that lets a browser install the website as an app (`src/site-app.mjs`). The
   exporter is an optional peer dependency, loaded only when a website is written.
 - `src/publish.mjs` puts the website on a host under the owner's login (`site setup | publish | open |
   status`): Vercel through its CLI, which it finds or installs, with Vercel Authentication on every
@@ -74,8 +75,9 @@ personal project.
   `src/feedback.mjs` prepares sanitized issue drafts without sending them.
   `scripts/changelog.mjs` groups commit subjects into versioned release notes.
 - `src/pull.mjs` brings the website's changes in (`site pull`): it reads the inbox's issues with the
-  GitHub CLI (`src/github.mjs`), commits as `save` does (`src/save.mjs`), and `src/schedule.mjs`
-  schedules it every minute on macOS.
+  GitHub CLI (`src/github.mjs`) and commits as `save` does (`src/save.mjs`). As the schedule
+  (`--scheduled`), which `src/schedule.mjs` runs every minute on macOS, it also publishes the memo's
+  new commits and records its runs, so the website stays current with or without an inbox.
 - `src/edits.mjs` defines the changes a page sends back (a task's state chosen on the website), in one
   shape for the page runtime, the inbox function that keeps each batch as an issue, and
   `src/receive.mjs` (`receive`), which checks each change against its line before writing it, notes

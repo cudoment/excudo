@@ -22,6 +22,8 @@ import { CASE_MAX_BUFFER, caseJobs, caseResult } from "./skilllint-runner.mjs"
 export const SCRIPT_TYPES = { ".mjs": "node", ".js": "node", ".cjs": "node", ".sh": "bash", ".py": "python3" }
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 export const CASES_FILE = "scripts/check.cases.json"
+/** An agent reads the whole SKILL.md when the skill triggers: about 500 English lines. */
+export const SKILL_MAX_BYTES = 25000
 /** Points of the quality criteria; what a skill must have is required, not scored. */
 export const POINTS = { "runs-check": 25, triggers: 20, usage: 20, portable: 20, size: 15 }
 export const PLACEHOLDER = "FILL IN:"
@@ -272,7 +274,8 @@ export function lintSkill(dir, { labels = LOCALES.en, copied, mistakes = [], cwd
   add("portable", !local.length, local.length ? format(m["skill-local"], { files: local.join(", ") }) : m["skill-portable-ok"])
   const lines = text.split("\n").length
   const body = (skill?.body ?? "").split("\n").filter((line) => line.trim()).length
-  add("size", lines <= 500 && body >= 5, lines > 500 ? format(m["skill-size-long"], { n: lines }) : body < 5 ? m["skill-size-short"] : m["skill-size-ok"])
+  const bytes = Buffer.byteLength(text)
+  add("size", lines <= 500 && bytes <= SKILL_MAX_BYTES && body >= 5, lines > 500 ? format(m["skill-size-long"], { n: lines }) : bytes > SKILL_MAX_BYTES ? format(m["skill-size-bytes"], { bytes }) : body < 5 ? m["skill-size-short"] : m["skill-size-ok"])
 
   const ok = checks.every((item) => !item.required || item.ok)
   const held = !ok && checks.some((item) => item.timedOut || item.infrastructure) && checks.every((item) => !item.required || item.ok || item.timedOut || item.infrastructure)

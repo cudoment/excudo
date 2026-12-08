@@ -11,26 +11,38 @@
 // wait is kept and tried again by a later pull. The graph lock is held from the plan to the last
 // commit, and only issues of this website are taken. Only this computer writes the memo and nothing
 // writes the repository's files, so two changes never meet in a merge.
+//
+// The engine's own schedule runs it with `--scheduled`, which keeps the website current with or without
+// an inbox: it also publishes the memo's new commits (at most every fifteen minutes, so a run of saves
+// makes one deployment) and records the run in `excudo runs` when it did something or its outcome
+// changed, for the dashboard's runs and a view's status fence.
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import { isSyncIssue, MARK } from "./edits.mjs"
 import { writeAtomic } from "./files.mjs"
-import { changedGraphFiles, heldFiles, heldPath, inRepository } from "./git.mjs"
+import { changedGraphFiles, heldFiles, heldPath, inRepository, memoHead } from "./git.mjs"
 import { ghOf, ghRun, isNetworkFailure } from "./github.mjs"
 import { idle, withGraphAsync } from "./idle.mjs"
 import { format } from "./labels.mjs"
 import { DEFERRED, publishSite, publishState } from "./publish.mjs"
 import { batchesOf, receive } from "./receive.mjs"
+import { recordRun } from "./records.mjs"
 import { saveGraph } from "./save.mjs"
+import { PUBLISH_EVERY_MINUTES } from "./schedule.mjs"
 import { siteIdOf } from "./site-runtime.mjs"
 import { siteOf } from "./site.mjs"
 
 const STATE_FILE = "pull.json"
 /** How long changes wait to be taken together, unless a page or the owner asks for them now. */
 const EVERY_MS = () => (process.env.EXCUDO_PULL_EVERY ? Number(process.env.EXCUDO_PULL_EVERY) * 1000 : 5 * 60_000)
+/** At most how often the schedule publishes the memo's new commits. */
+const PUBLISH_EVERY_MS = () => (process.env.EXCUDO_PUBLISH_EVERY ? Number(process.env.EXCUDO_PUBLISH_EVERY) * 1000 : PUBLISH_EVERY_MINUTES * 60_000)
 
 const statePath = (ws) => join(ws.cacheDir, STATE_FILE)
-/** What the last pulls left: `{ appliedAt, last: { at, code, reason }, publish }`, where `publish` is a publish still to try again. */
+/**
+ * What the last pulls left: `{ appliedAt, last: { at, code, reason }, publish, publishTriedAt, recorded }`, where
+ * `publish` is a publish still to try again and `recorded` the outcome the schedule last put in `excudo runs`.
+ */
 export function pullState(ws) {
   try { return JSON.parse(readFileSync(statePath(ws), "utf8")) } catch { return {} }
 }
@@ -56,8 +68,61 @@ function uncommitted(ws, pages) {
  * Takes the changes in. Returns `{ code, ... }`: 0 when done, nothing waited or the changes wait for
  * their interval (`waiting`, in seconds), 75 when the memo is busy or paused or the inbox is not set
  * up, 1 when GitHub or a commit failed. With `dryRun` it says what it would take and changes nothing.
+ * With `scheduled` it runs as the schedule that keeps the website current: it also publishes the
+ * memo's new commits (`publish` in the result) and records the run.
  */
-export async function pullInbox(ws, { now = false, dryRun = false, say = () => {}, clock = Date.now } = {}) {
+export async function pullInbox(ws, { scheduled = false, ...options } = {}) {
+  const clock = options.clock ?? Date.now
+  const started = new Date(clock()).toISOString()
+  // As the schedule, a website without an inbox still has the memo's new commits to publish.
+  const taken = scheduled && !siteOf(ws, { defaults: true }).inbox ? { code: 0, reason: "no-inbox" } : await takeChanges(ws, options)
+  if (!scheduled || options.dryRun) return taken
+  const result = { ...taken, ...publishCommits(ws, taken, { say: options.say ?? (() => {}), clock }) }
+  recordScheduled(ws, result, started)
+  return result
+}
+
+/**
+ * As the schedule: publishes the website when the memo has a commit it was not written at, at most
+ * every fifteen minutes, unless this run published already, the memo is paused or another command is
+ * writing it, or nothing was published yet (setup publishes first). Returns what to add to the run's
+ * result: `{ publish }`, with the publish's own `code` and `reason` when it waited or failed.
+ */
+function publishCommits(ws, taken, { say, clock }) {
+  if (taken.publish || ["paused", "busy", "no-git"].includes(taken.reason)) return {}
+  const state = publishState(ws)
+  if (!state.url) return {}
+  const head = memoHead(ws)
+  if (!head || head === state.head) return {}
+  const last = Math.max(pullState(ws).publishTriedAt ?? 0, Date.parse(state.at ?? "") || 0)
+  if (clock() - last < PUBLISH_EVERY_MS()) return {}
+  if (idle(ws, { minutes: 0 }).state !== "idle") return {}
+  keep(ws, { publishTriedAt: clock() })
+  const published = publishSite(ws, { say })
+  keep(ws, { publish: published.code === 0 ? null : { code: published.code, reason: published.reason ?? "failed", at: clock() } })
+  const outcome = published.code === 0 ? (published.published ? "published" : "unchanged") : published.reason ?? "failed"
+  return { publish: outcome, ...(published.code !== 0 && taken.code === 0 ? { code: published.code, reason: outcome } : {}) }
+}
+
+/**
+ * Records a scheduled run in `excudo runs` when it took changes or published, or when its outcome
+ * differs from the one last recorded, so a schedule that runs every minute leaves a short history. A
+ * run that only waited (for the interval, or while the owner edits) records nothing.
+ */
+function recordScheduled(ws, result, started) {
+  const status = result.code === 0 ? "ok" : result.code === DEFERRED ? (result.reason === "paused" ? "paused" : "deferred") : "failed"
+  const did = (result.applied ?? 0) > 0 || result.publish === "published"
+  if (!did && (result.reason === "busy" || result.waiting !== undefined)) return
+  const reason = status === "ok" ? null : result.reason ?? null
+  const last = pullState(ws).recorded
+  if (!did && last && last.status === status && (last.reason ?? null) === reason) return
+  const m = ws.labels.messages
+  const detail = [result.applied ? format(m["pull-run-applied"], { n: result.applied }) : "", result.publish === "published" ? m["pull-run-published"] : "", reason ?? ""].filter(Boolean).join(", ")
+  try { recordRun(ws, { step: m["pull-run-step"], status, started, detail: detail || undefined }) } catch { return }
+  keep(ws, { recorded: { status, reason } })
+}
+
+async function takeChanges(ws, { now = false, dryRun = false, say = () => {}, clock = Date.now } = {}) {
   const m = ws.labels.messages
   const site = siteOf(ws, { defaults: true })
   if (!site.inbox) { say(m["pull-no-inbox"]); return { code: 0, reason: "no-inbox" } }

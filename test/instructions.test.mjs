@@ -140,11 +140,11 @@ test("default and configured limits, explicit override, disabled budget and miss
   assert.equal(instructions(ws, { limit: report.bytes }).over, false)
   for (const setting of [false, { limit: false }]) {
     const off = { ...ws, instructions: setting }
-    assert.deepEqual(instructions(off), { file: "AGENTS.md", exists: true, enabled: false, bytes: report.bytes, limit: false, target: false, auto: false, pinned: 0, movable: report.bytes, pinnedBlocks: [], targetBlocked: false, aboveTarget: false, over: false, lastTrim: null, growth: null, threshold: 512, candidates: [] })
+    assert.deepEqual(instructions(off), { file: "AGENTS.md", exists: true, enabled: false, bytes: report.bytes, limit: false, target: false, auto: false, codexBytes: 32768, aboveCodex: false, codexReason: null, pinned: 0, movable: report.bytes, pinnedBlocks: [], targetBlocked: false, aboveTarget: false, over: false, lastTrim: null, growth: null, threshold: 512, candidates: [] })
     assert.equal(instructions(off, { limit: 1 }).over, true)
   }
   const empty = await workspace({})
-  assert.deepEqual(instructions(empty), { file: "AGENTS.md", exists: false, enabled: true, bytes: 0, limit: 32768, target: 27852, auto: false, pinned: 0, movable: 0, pinnedBlocks: [], targetBlocked: false, aboveTarget: false, over: false, lastTrim: null, growth: null, threshold: 512, candidates: [] })
+  assert.deepEqual(instructions(empty), { file: "AGENTS.md", exists: false, enabled: true, bytes: 0, limit: 32768, target: 27852, auto: false, codexBytes: 32768, aboveCodex: false, codexReason: null, pinned: 0, movable: 0, pinnedBlocks: [], targetBlocked: false, aboveTarget: false, over: false, lastTrim: null, growth: null, threshold: 512, candidates: [] })
   for (const setting of [null, "small", [], { limit: -1 }, { limit: "100" }, { keep: "Always" }, { keep: [""] }])
     assert.throws(() => instructions({ ...ws, instructions: setting }), /instructions must be/)
   for (const limit of [0, -1, "1.1", "no", "", "Infinity", "1e3"])
@@ -193,7 +193,7 @@ test("CLI JSON shape and --limit, text explanations and no workspace changes", a
   assert.match(text.stdout, /AGENTS.md: \d+ bytes \/ 600 bytes \(over limit\)/)
   assert.match(text.stdout, /existing workspace skill release-notes/)
   assert.equal(run(ws, ["instructions", "--limit", "bad"]).status, 1)
-  assert.deepEqual(Object.keys(JSON.parse(result.stdout)).sort(), ["aboveTarget", "auto", "bytes", "candidates", "enabled", "exists", "file", "growth", "lastTrim", "limit", "movable", "over", "pinned", "pinnedBlocks", "target", "targetBlocked", "threshold"])
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)).sort(), ["aboveCodex", "aboveTarget", "auto", "bytes", "candidates", "codexBytes", "codexReason", "enabled", "exists", "file", "growth", "lastTrim", "limit", "movable", "over", "pinned", "pinnedBlocks", "target", "targetBlocked", "threshold"])
   assert.deepEqual(Object.keys(JSON.parse(result.stdout).candidates[0]).sort(), ["bytes", "endLine", "engineSkills", "headingPath", "kind", "reason", "startLine", "target"])
   assert.deepEqual(readFileSync(join(ws.root, "AGENTS.md")), before)
   assert.deepEqual(readdirSync(ws.root), files)
@@ -887,4 +887,21 @@ test("scheduled trims report an unreachable target once safely within the limit"
   const result = verify()
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(JSON.parse(result.stdout).checks.find((item) => item.id === "instructions-auto").message, /moving cannot reach the target/)
+})
+
+test("Codex's 32 KiB read limit is noted for a higher limit or a larger file, never failing the gate", async () => {
+  for (const [limit, bytes, reason] of [[40000, 100, "limit"], [32768, 100, null], [20000, 100, null], [60000, 32769, "file"], [32768, 32768, null]]) {
+    const ws = await workspace({}, { instructions: { limit, target: 10 } })
+    write(ws, "AGENTS.md", "x".repeat(bytes))
+    const report = instructions(ws)
+    assert.equal(report.codexReason, reason)
+    assert.equal(report.aboveCodex, reason !== null)
+    const issue = (await check(ws)).issues.find((item) => item.code === "instructions-codex")
+    assert.equal(issue?.severity, reason ? "note" : undefined)
+    if (reason) assert.match(issue.message, /Codex reads only the first/)
+    const gate = run(ws, ["instructions", "--check"])
+    assert.equal(gate.status, 0, gate.stderr)
+    assert.equal(/Codex reads only/.test(gate.stdout), reason !== null)
+    assert.equal(JSON.parse(run(ws, ["instructions", "--check", "--json"]).stdout).aboveCodex, reason !== null)
+  }
 })

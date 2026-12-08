@@ -122,6 +122,25 @@ test("Home's dashboard reaches the page with its numbers: open tasks by state an
   assert.deepEqual([dashboard.sections[4].data.sessions, dashboard.sections[4].data.days.length], [0, 3])
 })
 
+test("dashboard: true gives the statistics alone in one fold, titled in the memo's language, with nothing of the owner's own to set", async () => {
+  const expected = (title) => [{ type: "group", title, open: true, sections: [
+    { type: "tasks", nodes: 8, except: [] }, { type: "done", weeks: 8 }, { type: "agents", days: 14 }, { type: "runs", days: 7 },
+  ] }]
+  assert.deepEqual(siteOf(await workspace({}, { locale: "en", site: { dashboard: true } })).dashboard.sections, expected("Statistics"))
+  assert.deepEqual(siteOf(await workspace({}, { locale: "ko", site: { dashboard: true } })).dashboard.sections, expected("통계"))
+  const out = join(tempDir(), "site")
+  const ws = await workspace({ "Work.md": "# Work\nWork.\n\n- DOING Ship the site\n" }, { locale: "en", site: { out, dashboard: true } })
+  recordRun(ws, { step: "Website", status: "ok", started: new Date(Date.now() - 60000).toISOString() })
+  writeSite(ws)
+  const text = readFileSync(join(out, "excudo-memo.js"), "utf8")
+  const { dashboard } = JSON.parse(text.slice("window.excudoMemo = ".length, -2))
+  assert.deepEqual(dashboard.sections.map((section) => [section.type, section.title]), [["group", "Statistics"]])
+  const parts = dashboard.sections[0].sections
+  assert.deepEqual(parts.map((part) => part.type), ["tasks", "done", "agents", "runs"])
+  assert.deepEqual(parts[0].data.counts, { doing: 1, todo: 0, waiting: 0 })
+  assert.deepEqual(parts[3].data.steps.map((step) => [step.step, step.status]), [["Website", "ok"]])
+})
+
 test("a group reaches the page with each part's numbers, in the order the owner listed them", async () => {
   const out = join(tempDir(), "site")
   const ws = await workspace({ "Work.md": "# Work\nWork.\n\n- DOING Ship the site\n" }, { locale: "en", site: { out, dashboard: { sections: [

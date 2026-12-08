@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { build, idle, relativeLink, siteOf, siteState, taskHash, toSiteMarkdown, writeSite } from "../src/index.mjs"
-import { injectRuntime } from "../src/site.mjs"
+import { EXPORTER, exporterOutdated, exporterVersion, injectRuntime } from "../src/site.mjs"
 import { put, tempDir, workspace } from "./helpers.mjs"
 
 const cli = resolve("bin/excudo.mjs")
@@ -40,6 +40,21 @@ const cases = [
 ]
 for (const [name, input, expected] of cases) test(`the website's Markdown: ${name}`, () => {
   assert.equal(toSiteMarkdown(input, { ...ctx, region: "Subpages" }), `${expected}\n`)
+})
+
+test("the exporter's version is read from the workspace's own copy first, and one older than the engine's is outdated", async () => {
+  const engine = JSON.parse(readFileSync(new URL("../node_modules/cudoc-export/package.json", import.meta.url), "utf8")).version
+  const ws = await workspace({})
+  assert.equal(exporterVersion(ws), engine, "without a copy of its own the workspace uses the engine's")
+  assert.equal(exporterOutdated(ws), false, "the engine develops and tests with the exporter it asks setup to install")
+  assert.match(EXPORTER.spec, new RegExp(`^cudoc-export@\\^${EXPORTER.min.replace(/\./g, "\\.")}$`))
+  // A workspace that installed an older exporter itself: its copy is the one loaded, and setup brings it up.
+  const own = join(ws.root, "node_modules", "cudoc-export")
+  mkdirSync(join(own, "dist"), { recursive: true })
+  writeFileSync(join(own, "package.json"), JSON.stringify({ name: "cudoc-export", version: "1.0.3", main: "./dist/index.js", exports: { ".": "./dist/index.js" } }))
+  writeFileSync(join(own, "dist/index.js"), "module.exports = {}\n")
+  assert.equal(exporterVersion(ws), "1.0.3", "found above its entry point, though the package does not export its manifest")
+  assert.equal(exporterOutdated(ws), true)
 })
 
 test("the site setting is checked: its folder lies outside the graph and the workspace, its mode and inbox are known", async () => {
@@ -141,6 +156,33 @@ test("a standalone website is one page carrying Home", async () => {
   assert.match(page, /excudo-query/)
   assert.match(page, /<script>window\.excudoMemo = \{/, "the index is inside the page")
   assert.ok(!existsSync(join(out, "excudo-runtime.js")), "no script file beside a single page")
+  assert.ok(!existsSync(join(out, "manifest.webmanifest")), "a single page is no app to install")
+  assert.doesNotMatch(page, /rel="manifest"/)
+})
+
+test("a website of pages can be installed as an app: a manifest named by its title, square icons, and every page pointing to them", async () => {
+  const out = join(tempDir(), "app")
+  const ws = await memo({ site: { out, title: "My memo" } })
+  writeSite(ws)
+  const manifest = JSON.parse(readFileSync(join(out, "manifest.webmanifest"), "utf8"))
+  assert.deepEqual([manifest.name, manifest.short_name, manifest.lang, manifest.start_url, manifest.scope, manifest.display], ["My memo", "My memo", "ko", "./", "./", "standalone"])
+  for (const purpose of ["any", "maskable"]) assert.deepEqual(manifest.icons.filter((icon) => icon.purpose === purpose).map((icon) => icon.sizes), ["192x192", "512x512"])
+  for (const icon of manifest.icons) {
+    const png = readFileSync(join(out, icon.src))
+    assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `${icon.src} is a PNG`)
+    const size = Number(icon.sizes.split("x")[0])
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size], `${icon.src} is ${icon.sizes}`)
+  }
+  const home = readFileSync(join(out, "index.html"), "utf8")
+  assert.match(home, /<link rel="manifest" href="manifest\.webmanifest" crossorigin="use-credentials">.*<\/head>/s, "the manifest is asked for with the login a protected website needs")
+  assert.match(home, /<meta name="theme-color" content="#fafafa" media="\(prefers-color-scheme: light\)"><meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)">/, "the browser's bars follow a light or a dark system")
+  assert.equal(manifest.background_color, "#111111", "the app starts on the icon's own dark square, not a white frame")
+  assert.equal(manifest.user_preferences, undefined)
+  assert.equal(manifest.theme_color, undefined, "no theme colour, which Chrome on Android would give an installed app's navigation bar in a dark theme too")
+  assert.match(readFileSync(join(out, "nodes/일/디자인.html"), "utf8"), /<link rel="manifest" href="\.\.\/\.\.\/manifest\.webmanifest"[^>]*>(?:<meta[^>]*>)+<link rel="icon" type="image\/png" sizes="192x192" href="\.\.\/\.\.\/app-icon-192\.png">/, "a page below the root finds them from where it is")
+  const first = readFileSync(join(out, "app-icon-512.png"))
+  writeSite(ws)
+  assert.deepEqual(readFileSync(join(out, "app-icon-512.png")), first, "the icon is the same bytes each time")
 })
 
 test("the site command writes the website and says so, in JSON too", async () => {

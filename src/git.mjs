@@ -65,6 +65,12 @@ export function inRepository(dir) {
   return result.status === 0 && result.stdout.trim() === "true"
 }
 
+/** The memo's last commit, or null outside git and before the first commit. */
+export function memoHead(ws) {
+  const result = git(ws.graphDir, "rev-parse", "--verify", "-q", "HEAD")
+  return result.status === 0 ? result.stdout.trim() || null : null
+}
+
 // The tree of a repository without commits, to compare a first commit with.
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 

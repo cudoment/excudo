@@ -96,6 +96,9 @@ A concurrent edit by the owner is preserved.
 `excudo instructions` reports procedures that can move from `AGENTS.md` into workspace skills.
 Reports only read files, including when the budget is exceeded.
 The default limit is 32,768 bytes including line endings; the target defaults to 85 percent of that limit.
+The default matches Codex, which reads only the first 32 KiB (32,768 bytes) of project instructions and drops the rest; Claude Code reads the whole file.
+A limit above 32,768 bytes, or a file above it, adds an `instructions-codex` note to `excudo check`, a line to `excudo instructions` and the fields `aboveCodex` and `codexReason` to its JSON report.
+The note never changes the exit code of `instructions --check`.
 Set `instructions: { limit: 65536, target: 49152, auto: false, keep: ["Always", "Project > Safety"] }` to choose both thresholds.
 `target` must be a nonnegative integer below `limit`; `null` uses the default.
 

@@ -184,15 +184,16 @@ Commands
                     --dry-run    build it in a temporary folder and say what it holds   --json
   site setup        Once: install what is missing, log in to Vercel, create and link a project, guard
                     every deployment with Vercel Authentication, publish and open   --project <name>
-                    With site.inbox it also makes the inbox's private GitHub repository, waits while
-                    you keep its token on Vercel (two pages open) and schedules site pull
+                    and schedule site pull --scheduled to keep it current; with site.inbox it first makes
+                    the inbox's private GitHub repository and waits while you keep its token on Vercel
   site publish      Write the website and put it on Vercel when the host is ready and it changed;
                     exits 75 when the owner has something to do first   --force   publish anyway
   site open         Open the published website, copy its address and print a code for a phone
   site status       Login, project, protection, address, the last publishing and the inbox   --json
   site pull         Bring in the task states chosen on the website (every five minutes; at once when
                     a page asks or with --now), commit the pages, close the issues, publish again
-                    --now   --dry-run   --json
+                    --now   --dry-run   --json   --scheduled: as the schedule, also publish the memo's
+                    new commits (at most every 15 minutes) and record the run in excudo runs
   sync              Keep this workspace in step across computers (the sync setting): pull, then push
                     --pull   only bring changes in   --push   only send   --status   where it stands, no network
                     --json   Uncommitted tracked files are refused (excudo save first, or sync.auto saves them);
@@ -307,6 +308,7 @@ const OPTIONS = {
   project: { type: "string" },
   open: { type: "boolean" },
   now: { type: "boolean" },
+  scheduled: { type: "boolean" },
   canceled: { type: "boolean" },
   json: { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -468,6 +470,7 @@ async function main() {
         const blocked = instructionsBlockedNotice(ws, result)
         if (result.aboveTarget) console.log(format(m[result.over ? "instructions-size" : "instructions-target"], { ...result, blocked: blocked ? " " + blocked : "" }))
         else if (blocked) console.log(blocked)
+        if (result.aboveCodex) console.log(format(m["instructions-codex"], { ...result, codex: m[`instructions-codex-${result.codexReason}`] }))
         return result.over ? 1 : 0
       }
       if (values.json) console.log(JSON.stringify(result, null, 2))
@@ -476,6 +479,7 @@ async function main() {
           state: m[result.over ? "instructions-over" : result.aboveTarget ? "instructions-above" : "instructions-within"] }))
         console.log(format(m["instructions-pinned-size"], result))
         if (result.targetBlocked) console.log(instructionsBlockedNotice(ws, result))
+        if (result.aboveCodex) console.log(format(m["instructions-codex"], { ...result, codex: m[`instructions-codex-${result.codexReason}`] }))
         if (result.lastTrim) console.log(format(m["instructions-growth"], { growth: result.growth, commit: result.lastTrim.commit }))
         if (!result.exists) console.log(m["instructions-missing"])
         for (const item of result.candidates) console.log(format(m["instructions-candidate"], { ...item,
@@ -908,7 +912,7 @@ function startCommand(ws) {
 async function publishCommand(ws, action) {
   const say = (line) => console.log(line)
   // Each action takes its own options; another one (a --dry-run above all) stops it before anything runs.
-  const allowed = { setup: ["project"], publish: ["force"], open: [], status: ["json"], pull: ["now", "dry-run", "json"] }[action]
+  const allowed = { setup: ["project"], publish: ["force"], open: [], status: ["json"], pull: ["now", "dry-run", "json", "scheduled"] }[action]
   const given = Object.keys(values).filter((name) => values[name] !== undefined && !["root", "graph"].includes(name))
   const stray = given.find((name) => !allowed.includes(name))
   if (stray) {
@@ -919,7 +923,7 @@ async function publishCommand(ws, action) {
   if (action === "publish") return publishSite(ws, { force: values.force, say }).code
   if (action === "open") return openSite(ws, { say }).code
   if (action === "pull") {
-    const result = await pullInbox(ws, { now: values.now, dryRun: values["dry-run"], say: values.json ? () => {} : say })
+    const result = await pullInbox(ws, { now: values.now, dryRun: values["dry-run"], scheduled: values.scheduled, say: values.json ? () => {} : say })
     if (values.json) console.log(JSON.stringify(result, null, 2))
     return result.code
   }
@@ -930,11 +934,11 @@ async function publishCommand(ws, action) {
       const rows = [
         [words.address, status.url ?? words.none],
         [words.last, status.at ? `${status.at.slice(0, 16).replace("T", " ")} ${status.deployment ?? ""}`.trim() : "-"],
+        [words.schedule, words[status.schedule] ?? status.schedule],
       ]
       if (status.inbox) rows.push(
         [words.inbox, status.inbox.repo ?? `${words.none} (${words.setup})`],
-        [words.tokenAt, status.inbox.tokenAt ? new Date(status.inbox.tokenAt).toISOString() : "-"],
-        [words.schedule, words[status.inbox.schedule] ?? status.inbox.schedule])
+        [words.tokenAt, status.inbox.tokenAt ? new Date(status.inbox.tokenAt).toISOString() : "-"])
       rows.push(
         [words.host, `${status.host}${status.cli ? "" : ` (${words.setup})`}`],
         [words.project, status.project ? `${status.project.name} (${status.project.id})` : `${words.none} (${words.setup})`],

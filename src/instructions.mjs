@@ -10,6 +10,8 @@ import { skillNames } from "./skills.mjs"
 import { templateRules, rulesAgainstTemplate } from "./skillkit.mjs"
 
 export const INSTRUCTIONS_THRESHOLD = 512
+/** Codex CLI reads only this many bytes of project instructions by default; the rest never reaches a session. */
+export const CODEX_INSTRUCTIONS_BYTES = 32768
 export const INSTRUCTIONS_KEEP = "<!-- excudo: keep -->"
 const flat = (text) => text.normalize("NFC").replace(/\s+/g, " ").trim()
 const title = (text) => text.replace(/\s+#+\s*$/, "").replace(/[`*_]/g, "").trim().normalize("NFC")
@@ -44,7 +46,9 @@ export function instructionsSize(ws, { limit } = {}) {
   const exists = existsSync(path)
   const bytes = exists ? statSync(path).size : 0
   const protectedSize = protectedBudget(ws, exists ? readFileSync(path, "utf8") : "", settings)
+  const codexReason = bytes > CODEX_INSTRUCTIONS_BYTES ? "file" : settings.limit !== false && settings.limit > CODEX_INSTRUCTIONS_BYTES ? "limit" : null
   return { file: "AGENTS.md", exists, enabled: settings.limit !== false, bytes, limit: settings.limit, target: settings.target, auto: settings.auto,
+    codexBytes: CODEX_INSTRUCTIONS_BYTES, aboveCodex: codexReason !== null, codexReason,
     ...protectedSize, targetBlocked: exists && bytes > 0 && settings.target !== false && protectedSize.pinned >= settings.target,
     aboveTarget: settings.target !== false && bytes > settings.target, over: settings.limit !== false && bytes > settings.limit }
 }

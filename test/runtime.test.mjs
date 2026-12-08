@@ -144,6 +144,38 @@ function open(href, { scriptSrc = "https://memo.test/excudo-runtime.js", storage
   return { runtime, html, body, main, storage, search, folds, toggle, click, press, kept, last: () => JSON.parse(storage["excudo-memo:t:last"]) }
 }
 
+test("the browser's bars take the page's own background, and follow a theme the reader chooses or the system's", () => {
+  let observe = null
+  let dark = false
+  const changes = []
+  const metas = []
+  const page = open("https://memo.test/index.html", {
+    content: (main) => {
+      for (const [content, media] of [["#fafafa", "(prefers-color-scheme: light)"], ["#000000", "(prefers-color-scheme: dark)"]]) {
+        const meta = main.appendChild(new Element("meta"))
+        meta.setAttribute("name", "theme-color"); meta.setAttribute("content", content); meta.setAttribute("media", media)
+        metas.push(meta)
+      }
+    },
+    browser: {
+      getComputedStyle: (element) => {
+        const theme = element.getAttribute("data-theme")
+        return { backgroundColor: theme === "dark" || (dark && theme !== "light") ? "rgb(0, 0, 0)" : "rgb(250, 250, 250)" }
+      },
+      MutationObserver: class { constructor(callback) { observe = callback } observe(target, options) { assert.deepEqual([...options.attributeFilter], ["data-theme"]) } },
+      matchMedia: (query) => ({ matches: false, addEventListener: (type, handler) => { if (query === "(prefers-color-scheme: dark)") changes.push(handler) } }),
+    },
+  })
+  const colours = () => metas.map((meta) => meta.getAttribute("content"))
+  assert.deepEqual(colours(), ["rgb(250, 250, 250)", "rgb(250, 250, 250)"])
+  page.html.setAttribute("data-theme", "dark"); observe()
+  assert.deepEqual(colours(), ["rgb(0, 0, 0)", "rgb(0, 0, 0)"], "a theme chosen on the page colours the bars at once")
+  delete page.html.attributes["data-theme"]; dark = true; changes.forEach((handler) => handler())
+  assert.deepEqual(colours(), ["rgb(0, 0, 0)", "rgb(0, 0, 0)"], "the system turning dark colours them too")
+  page.html.setAttribute("data-theme", "light"); observe()
+  assert.deepEqual(colours(), ["rgb(250, 250, 250)", "rgb(250, 250, 250)"])
+})
+
 test("the runtime knows a view and a journal page by their route from the site's root, so links from them lead up and over", () => {
   const view = open("https://memo.test/views/%ED%98%84%ED%99%A9.html", { heading: "현황" })
   assert.equal(view.runtime.page, "views/현황.html")

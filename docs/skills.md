@@ -24,7 +24,7 @@ A skill must meet every required check; the quality criteria score it from 0 to 
 | `triggers` | 20 | the description says when to use the skill |
 | `usage` | 20 | each script starts with its usage |
 | `portable` | 20 | no path into this machine's home folder |
-| `size` | 15 | `SKILL.md` within 500 lines and long enough to follow |
+| `size` | 15 | `SKILL.md` within 500 lines and 25,000 bytes, and long enough to follow |
 
 A check that asks whether the work is saved looks at the whole graph, or with `--only <page>` at the
 pages a run saved with `save --only`, so it passes while someone writes elsewhere.

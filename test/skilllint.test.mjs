@@ -210,3 +210,18 @@ test("the helper judges cases when launched through a symbolic link", () => {
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), ["pass", "fail", "exit 3"])
 })
+
+test("size also fails over 25,000 bytes and keeps the 500-line rule", () => {
+  const sizeOf = (body) => {
+    const dir = join(tempDir(), "size-check")
+    mkdirSync(join(dir, "scripts"), { recursive: true })
+    writeFileSync(join(dir, "SKILL.md"), `---\nname: size-check\ndescription: Use when checking size.\n---\n# Size\n\nOne.\nTwo.\nThree.\nFour.\n\n\`\`\`sh\nnode scripts/check.mjs\n\`\`\`\n${body}`)
+    return lintSkill(dir, { cwd: dir }).checks.find((item) => item.id === "size")
+  }
+  assert.equal(sizeOf("short\n").ok, true)
+  const wide = sizeOf(`${"가".repeat(80)}\n`.repeat(120))
+  assert.equal(wide.ok, false)
+  assert.match(wide.message, /bytes; keep it within 25000/)
+  assert.equal(sizeOf("line\n".repeat(400)).ok, true)
+  assert.match(sizeOf("line\n".repeat(600)).message, /lines; keep it within 500/)
+})

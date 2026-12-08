@@ -101,7 +101,7 @@ export const SETTING_STEPS = {
   "site.out": false, "site.title": false, "site.mode": false, "site.open": false, "site.journals": false, "site.css": false, "site.id": false,
   "site.onSave": false, "site.inbox": "inbox", "site.publish": "site", "site.inbox.github": false, "site.inbox.schedule": false,
   "site.publish.host": false, "site.publish.project": false, "site.publish.dir": false, "site.publish.open": false, "site.publish.close": false,
-  "site.publish.copy": false, "site.dashboard": false, sync: "sync",
+  "site.publish.copy": false, "site.publish.schedule": false, "site.dashboard": false, sync: "sync",
 }
 
 /** Every skill the engine installs, by the step that uses it, or false for daily use. */

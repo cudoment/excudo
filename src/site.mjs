@@ -5,7 +5,8 @@
 // evaluated; each node ends with a cudoc tree of the nodes below it, folded the way the outliner
 // folds them. cudoc collects that copy and writes the pages; then the engine adds what its own
 // runtime needs on each page (site-runtime.mjs). The copy and cudoc's library live in temporary
-// folders and are removed again, so the only output is the website.
+// folders and are removed again, so the only output is the website. A website of pages also carries
+// a web app manifest and icons, so a browser offers to install it as an app (site-app.mjs).
 import { createRequire } from "node:module"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -21,10 +22,12 @@ import { writeAtomic } from "./files.mjs"
 import { format } from "./labels.mjs"
 import { evaluateQuery, parseQuery, queryBlocks, queryMarkdown } from "./queries.mjs"
 import { appliedIds } from "./receive.mjs"
+import { APP_ICONS, appHead, appIcon, appManifest, injectHead, MANIFEST_FILE } from "./site-app.mjs"
 import { memoIndex, runtimeAssets, siteIdOf } from "./site-runtime.mjs"
 import { localPath } from "./sources.mjs"
 import { statusOutline } from "./status.mjs"
 import { nodesSpec, ownedHome, pageOf, ROOT, treeColumns } from "./tree.mjs"
+import { compareVersions } from "./update.mjs"
 
 export const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url))
 const MODES = ["site", "standalone"]
@@ -70,7 +73,7 @@ export function siteOf(ws, { defaults = false, out, mode } = {}) {
   if (settings.id !== undefined && (typeof settings.id !== "string" || !/^[\w-]{1,64}$/.test(settings.id))) bad("id")
   if (typeof settings.onSave !== "boolean") bad("onSave")
   settings.inbox = inboxOf(settings.inbox, bad)
-  settings.dashboard = dashboardOf(given.dashboard, { bad, inbox: settings.inbox })
+  settings.dashboard = dashboardOf(given.dashboard, { bad, inbox: settings.inbox, stats: m["dashboard-stats"] })
   return settings
 }
 
@@ -96,16 +99,49 @@ function inboxOf(given, bad) {
   return { repo, schedule: given.schedule ?? true }
 }
 
+/**
+ * The exporter the engine writes websites with: what setup installs, and the oldest version it leaves
+ * in place (an older one still writes the website, but setup brings it up to this one).
+ */
+export const EXPORTER = { name: "cudoc-export", spec: "cudoc-export@^1.2.0", min: "1.2.0" }
+
 /** Whether cudoc-export can be loaded for this workspace, so a setup knows to install it first. */
 export function hasExporter(ws) {
   try { exporter(ws); return true } catch { return false }
 }
 
+/** The workspace's own cudoc-export first, then the one beside the engine. */
+const requirers = (ws) => [createRequire(join(ws.root, "package.json")), createRequire(import.meta.url)]
+
 /** cudoc-export, loaded only when a website is written; a memo that writes none need not install it. */
 function exporter(ws) {
-  try { return createRequire(join(ws.root, "package.json"))("cudoc-export") } catch {}
-  try { return createRequire(import.meta.url)("cudoc-export") } catch {}
+  for (const require of requirers(ws)) try { return require(EXPORTER.name) } catch {}
   throw new Error(ws.labels.messages["site-missing-export"])
+}
+
+/** The version of the cudoc-export this workspace loads, or null when none loads or its version cannot be read. */
+export function exporterVersion(ws) {
+  for (const require of requirers(ws)) {
+    let entry
+    try { entry = require.resolve(EXPORTER.name) } catch { continue }
+    // The package's own manifest, found above its entry point (an older package may not export it).
+    for (let dir = dirname(entry); dir !== dirname(dir); dir = dirname(dir)) {
+      const file = join(dir, "package.json")
+      if (!existsSync(file)) continue
+      try {
+        const manifest = JSON.parse(readFileSync(file, "utf8"))
+        if (manifest.name === EXPORTER.name) return typeof manifest.version === "string" ? manifest.version : null
+      } catch { return null }
+    }
+    return null
+  }
+  return null
+}
+
+/** Whether the loaded exporter is older than the one the engine writes websites with. */
+export function exporterOutdated(ws) {
+  const version = exporterVersion(ws)
+  try { return Boolean(version) && compareVersions(version, EXPORTER.min) < 0 } catch { return false }
 }
 
 const nfc = (text) => text.normalize("NFC")
@@ -336,13 +372,17 @@ export function writeSite(ws, { prepared, out, mode, dryRun = false, now = new D
     } else {
       writeFileSync(join(outDir, "excudo-memo.js"), index)
       writeFileSync(join(outDir, "excudo-runtime.js"), runtime)
+      // The manifest and its icons let a browser install the website as an app.
+      writeFileSync(join(outDir, MANIFEST_FILE), appManifest({ title: settings.title, locale: ws.locale }))
+      for (const { file, size } of APP_ICONS) writeFileSync(join(outDir, file), appIcon(size))
       for (const file of pages) {
         const path = join(outDir, ...file.split("/"))
         const up = "../".repeat(file.split("/").length - 1)
-        writeFileSync(path, injectRuntime(readFileSync(path, "utf8"), [`${up}excudo-memo.js`, `${up}excudo-runtime.js`]))
+        writeFileSync(path, injectRuntime(injectHead(readFileSync(path, "utf8"), appHead(up)), [`${up}excudo-memo.js`, `${up}excudo-runtime.js`]))
       }
     }
-    const summary = { out: settings.path, mode: settings.mode, pages: pages.length, files: result.files.length + (settings.mode === "standalone" ? 0 : 2), omitted: result.omitted, diagnostics: result.diagnostics, home }
+    const added = settings.mode === "standalone" ? 0 : 3 + APP_ICONS.length
+    const summary = { out: settings.path, mode: settings.mode, pages: pages.length, files: result.files.length + added, omitted: result.omitted, diagnostics: result.diagnostics, home }
     if (!dryRun) {
       mkdirSync(ws.cacheDir, { recursive: true })
       writeAtomic(join(ws.cacheDir, STATE_FILE), `${JSON.stringify({ ...summary, at: now.toISOString() }, null, 2)}\n`)

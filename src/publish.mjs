@@ -28,14 +28,15 @@ import { createRequire } from "node:module"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { writeAtomic } from "./files.mjs"
+import { memoHead } from "./git.mjs"
 import { ghOf, ghRun, ghUser, hostRun, hostTimeout, isNetworkFailure } from "./github.mjs"
 import { format } from "./labels.mjs"
-import { installPullSchedule, pullCommand, pullScheduleState } from "./schedule.mjs"
-import { hasExporter, PACKAGE_ROOT, siteHome, siteOf, siteState, writeSite } from "./site.mjs"
+import { installPullSchedule, PUBLISH_EVERY_MINUTES, pullCommand, pullScheduleState } from "./schedule.mjs"
+import { EXPORTER, exporterOutdated, hasExporter, PACKAGE_ROOT, siteHome, siteOf, siteState, writeSite } from "./site.mjs"
 import { siteIdOf } from "./site-runtime.mjs"
 import { localPath } from "./sources.mjs"
 
-export const PUBLISH_KEYS = ["host", "project", "dir", "open", "close", "copy"]
+export const PUBLISH_KEYS = ["host", "project", "dir", "open", "close", "copy", "schedule"]
 const KEYS = PUBLISH_KEYS
 const HOSTS = ["vercel"]
 const STATE_FILE = "publish.json"
@@ -63,7 +64,9 @@ const slug = (name) => name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9._-
 
 /**
  * The publishing settings (`site.publish`), checked: `{ host, project, dir, path, open, close, copy,
- * sitePath }`. Every key is optional; a workspace without the setting publishes with the defaults.
+ * schedule, sitePath }`. Every key is optional; a workspace without the setting publishes with the
+ * defaults. `schedule` is whether setup schedules `site pull --scheduled` on this computer to keep the
+ * website current: unless `publish.schedule` or `inbox.schedule` is false, a schedule of the owner's own.
  */
 export function publishOf(ws, site = siteOf(ws, { defaults: true })) {
   const m = ws.labels.messages
@@ -76,6 +79,7 @@ export function publishOf(ws, site = siteOf(ws, { defaults: true })) {
     dir: given.dir ?? join(ws.cache, "publish"), open: given.open, close: given.close, copy: given.copy ?? true, sitePath: site.path,
     // The inbox's repository is the setting's, or the one setup made and kept in the publishing state.
     inbox: site.inbox ? { repo: site.inbox.repo ?? readState(ws).inbox?.repo ?? null, site: siteIdOf(ws, site), schedule: site.inbox.schedule } : null,
+    site: siteIdOf(ws, site), schedule: given.schedule ?? true,
   }
   if (!HOSTS.includes(settings.host)) bad("host")
   if (typeof settings.project !== "string" || !/^[a-z0-9][a-z0-9._-]{0,99}$/.test(settings.project) || settings.project.includes("---")) bad("project")
@@ -90,6 +94,8 @@ export function publishOf(ws, site = siteOf(ws, { defaults: true })) {
     if (command !== undefined && (!Array.isArray(command) || !command.length || command.some((part) => typeof part !== "string" || !part.trim()))) bad(key)
   }
   if (typeof settings.copy !== "boolean") bad("copy")
+  if (typeof settings.schedule !== "boolean") bad("schedule")
+  settings.schedule &&= !settings.inbox || settings.inbox.schedule
   return settings
 }
 
@@ -184,7 +190,7 @@ function fingerprint(settings, project) {
 }
 
 function readState(ws) { return json(existsSync(join(ws.cacheDir, STATE_FILE)) ? readFileSync(join(ws.cacheDir, STATE_FILE), "utf8") : "") ?? {} }
-/** What the last publishing left: `{ host, project, projectId, url, deployment, hash, at, inbox: { repo, tokenAt } }`. */
+/** What the last publishing left: `{ host, project, projectId, url, deployment, hash, at, head, inbox: { repo, tokenAt } }`, where `head` is the memo's commit it was written at. */
 export const publishState = (ws) => readState(ws)
 const keepState = (ws, change) => {
   mkdirSync(ws.cacheDir, { recursive: true })
@@ -267,6 +273,8 @@ export function publishSite(ws, { force = false, say = () => {} } = {}) {
   try {
     // What setup installs is a wait for the owner, not a failure: a schedule tries again after setup.
     if (!hasExporter(ws)) return wait("no-exporter")
+    // The commit the website is written at, so a schedule knows when the memo has moved on.
+    const head = memoHead(ws)
     writeSite(ws)
     stage(settings)
     const project = linked(settings)
@@ -276,7 +284,11 @@ export function publishSite(ws, { force = false, say = () => {} } = {}) {
     const protectedAt = Date.parse(state.protectionAt)
     const protectionAge = Date.now() - protectedAt
     const protectionFresh = (state.protectionProjectId ?? state.projectId) === project?.projectId && protectionAge >= 0 && protectionAge < 24 * 60 * 60_000
-    const unchanged = () => { say(format(m["publish-unchanged"], { url: state.url })); return { code: 0, published: false, url: state.url } }
+    const unchanged = () => {
+      if (head && state.head !== head) keepState(ws, { head })
+      say(format(m["publish-unchanged"], { url: state.url }))
+      return { code: 0, published: false, url: state.url }
+    }
     if (!force && hash && state.hash === hash && state.url && protectionFresh) return unchanged()
     if (!host.cli) return wait("no-cli")
     if (!whoami(host)) return wait(/not logged in|no existing credentials|authentication required|login required/i.test(`${host.last?.stderr ?? ""}${host.last?.stdout ?? ""}`) ? "not-logged-in" : "login-failed", { minutes: LOGIN_MINUTES })
@@ -300,7 +312,7 @@ export function publishSite(ws, { force = false, say = () => {} } = {}) {
     const url = production ?? state.url ?? printed.at(-1) ?? null
     const deployment = printed.find((address) => address !== url) ?? printed.at(-1) ?? null
     const inbox = settings.inbox ? { repo: settings.inbox.repo, tokenAt: tokenAt ?? null } : before.inbox
-    keepState(ws, { host: settings.host, project: project.projectName ?? settings.project, projectId: project.projectId, url, deployment, hash, at: new Date().toISOString(), inbox, protectionAt, protectionProjectId: project.projectId })
+    keepState(ws, { host: settings.host, project: project.projectName ?? settings.project, projectId: project.projectId, url, deployment, hash, at: new Date().toISOString(), head, inbox, protectionAt, protectionProjectId: project.projectId })
     say(format(m["publish-done"], { url }))
     return { code: 0, published: true, url }
   } catch (error) {
@@ -396,24 +408,25 @@ async function inboxRepository(ws, settings, host, say) {
 }
 
 /**
- * From nothing to an open website: what is missing is installed, the owner logs in, a project is
- * created and linked, Vercel Authentication is set to guard every deployment, and the website is
- * published and opened. With an inbox, its repository is made, the owner keeps its token on Vercel
- * and `site pull` is scheduled. A step already done is passed over, so running it again picks up
- * where it stopped. Returns `{ code }` like `publishSite`.
+ * From nothing to an open website: what is missing or too old is installed, the owner logs in, a
+ * project is created and linked, Vercel Authentication is set to guard every deployment, the website
+ * is published, `site pull --scheduled` is scheduled to keep it current, and it opens. With an inbox,
+ * its repository is made and the owner keeps its token on Vercel first. A step already done is passed
+ * over, so running it again picks up where it stopped. Returns `{ code }` like `publishSite`.
  */
 export async function setupSite(ws, { project, say = () => {} } = {}) {
   const m = ws.labels.messages
   const steps = ws.labels.publish.steps
   const site = siteOf(ws, { defaults: true })
   const settings = publishOf(ws, project ? { ...site, publish: { ...site.publish, project } } : site)
-  const total = settings.inbox ? 8 : 5
+  const total = settings.inbox ? 8 : 6
   let n = 0
   const step = (name) => say(`\n[${++n}/${total}] ${steps[name]}`)
   let host = hostOf(ws, settings)
 
   step("site")
-  if (!hasExporter(ws) && !install(ws, host, say, "cudoc-export@^1.0.0")) { say(format(m["publish-install-failed"], { package: "cudoc-export", log: host.rel(host.log) })); return { code: 1 } }
+  // A missing exporter is installed, and one older than the engine's is brought up to it in the workspace.
+  if ((!hasExporter(ws) || exporterOutdated(ws)) && !install(ws, host, say, EXPORTER.spec)) { say(format(m["publish-install-failed"], { package: EXPORTER.name, log: host.rel(host.log) })); return { code: 1 } }
   writeSite(ws)
   stage(settings)
   if (!host.cli) {
@@ -481,15 +494,16 @@ export async function setupSite(ws, { project, say = () => {} } = {}) {
   const published = publishSite(ws, { force: !readState(ws).url, say })
   if (published.code !== 0) return published
 
-  if (settings.inbox) {
-    step("pull")
-    if (!settings.inbox.schedule) say(format(m["inbox-pull-own"], { command: "excudo site pull" }))
-    else {
-      const scheduled = installPullSchedule(ws, { siteId: settings.inbox.site, gh })
-      if (scheduled.state === "installed") say(format(m["inbox-pull-scheduled"], { label: scheduled.label }))
-      else if (scheduled.state === "unsupported") say(format(m["inbox-pull-command"], { command: scheduled.command }))
-      else { say(format(m["inbox-pull-failed"], { error: scheduled.error ?? "", command: pullCommand(ws) })); return { code: 1 } }
-    }
+  // This computer keeps the website current: it brings the website's changes in, with an inbox, and
+  // publishes the memo's new commits. A workspace whose own schedule does that turns it off.
+  step("pull")
+  if (!settings.schedule) say(format(m["inbox-pull-own"], { command: settings.inbox ? "excudo site pull" : "excudo site publish" }))
+  else {
+    const scheduled = installPullSchedule(ws, { siteId: settings.site, gh: gh ?? ghOf() })
+    const minutes = PUBLISH_EVERY_MINUTES
+    if (scheduled.state === "installed") say(format(m[settings.inbox ? "inbox-pull-scheduled" : "site-schedule-installed"], { label: scheduled.label, minutes }))
+    else if (scheduled.state === "unsupported") say(format(m["inbox-pull-command"], { command: scheduled.command }))
+    else { say(format(m["inbox-pull-failed"], { error: scheduled.error ?? "", command: pullCommand(ws) })); return { code: 1 } }
   }
   return openSite(ws, { say })
 }
@@ -527,11 +541,14 @@ export function publishStatus(ws, { onCached = () => {}, onLive = () => {} } = {
   const host = hostOf(ws, settings, { timeout: Math.min(10_000, hostTimeout()) })
   const project = linked(settings)
   const state = readState(ws)
+  // The schedule that keeps the website current: installed, missing, outdated (it only brings changes
+  // in, from before it published the memo's commits), unsupported here, or the owner's own.
+  const schedule = settings.schedule ? pullScheduleState(settings.site) : "own"
   const inbox = settings.inbox ? { repo: settings.inbox.repo, token: null, tokenAt: state.inbox?.tokenAt ?? null,
-    schedule: settings.inbox.schedule ? pullScheduleState(settings.inbox.site) : "own" } : null
+    schedule: settings.inbox.schedule ? schedule : "own" } : null
   const status = {
     host: settings.host, cli: Boolean(host.cli), user: null, project: project ? { name: project.projectName ?? settings.project, id: project.projectId } : null,
-    protection: null, protectionAt: state.protectionAt ?? null, url: state.url ?? null, deployment: state.deployment ?? null, at: state.at ?? null,
+    protection: null, protectionAt: state.protectionAt ?? null, url: state.url ?? null, deployment: state.deployment ?? null, at: state.at ?? null, schedule,
     dir: host.rel(settings.path), log: host.rel(host.log), inbox, reachable: host.cli ? true : null,
   }
   // Stored facts reach the terminal before any host query can wait on its deadline.

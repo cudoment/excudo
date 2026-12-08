@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.10.0
+
+### Owner action
+
+- Site: Keep the website current on the engine's own schedule and record its runs (run excudo site setup again)
+
+### Dashboard
+
+- Let dashboard: true give the four statistics in one fold
+
+### Instructions
+
+- Let an agent the owner asks push the public tree and publish, asking only for a login or a one-time code
+- Note Codex's 32 KiB read limit; Skills: Fail SKILL.md over 25,000 bytes
+
+### Release
+
+- Raise the install ranges to 0.10.0
+
+### Site
+
+- Write websites with cudoc-export 1.2.0, and let setup bring an older exporter up to it
+- Start an installed app on the icon's dark colour
+- Leave the theme colour out of the app manifest
+- Colour an installed app's bars with the page's light or dark background
+- Let a browser install the website as an app
+
 ## 0.9.1
 
 ### Docs

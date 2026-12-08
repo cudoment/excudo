@@ -32,9 +32,12 @@ const DAY = 86400000
 /**
  * The dashboard setting, checked: null without one, else `{ sections: [{ type, title, open, … }] }`.
  * `bad(field)` throws the website's settings error for the field at fault. A notepad needs the inbox.
+ * `true` asks for the statistics alone, in one fold titled `stats`: open tasks, finished tasks, the
+ * agents and the scheduled runs, which need nothing of the owner's own (links and a board do).
  */
-export function dashboardOf(given, { bad, inbox }) {
+export function dashboardOf(given, { bad, inbox, stats = "Statistics" }) {
   if (given === undefined || given === null || given === false) return null
+  if (given === true) given = { sections: [{ type: "group", title: stats, sections: ["tasks", "done", "agents", "runs"].map((type) => ({ type })) }] }
   if (!given || typeof given !== "object" || Array.isArray(given)) bad("dashboard")
   for (const key of Object.keys(given)) if (key !== "sections") bad(`dashboard.${key}`)
   const list = given.sections
