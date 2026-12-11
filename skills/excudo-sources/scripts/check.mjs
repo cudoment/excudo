@@ -3,15 +3,23 @@
 //        node scripts/check.mjs --self-test       (or --facts <file>: judge given facts)
 // Run in the workspace after bringing items in; <commit> is HEAD before the work began. Checks what a
 // collection must leave behind: each named source's items were taken in today, no outside item is
-// open on two lines of the memo, with --since no open task was closed (DONE or canceled) since except
+// open on two lines of the memo, an item and the tracked items it covers or that cover it share one task line when exactly one task stands for them (only a fresh item apart from exactly one task fails, anything else is a notice), with --since no open task was closed (DONE or canceled) since except
 // those the engine settled for a source set to `finished: "settle"` and those the owner said are
 // finished (--allow-done with their words), the node rules hold and the memo (with --only, the pages
 // given, as `save --only` takes them) and sources.json are saved. Exit 0 when all hold, 1 when one does not, 2 on a usage error.
+import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 
 const kit = await import(pathToFileURL(kitPath()).href)
 const DAY = 86400000
+
+// When the commit was made, in ms.
+function committedAt(ws, rev) {
+  if (!kit.revisionExists(ws, rev)) throw new kit.UsageError(`${rev} is no commit of this workspace.`)
+  const out = spawnSync("git", ["-C", ws.root, "show", "-s", "--format=%cI", rev], { encoding: "utf8" })
+  return new Date(out.stdout.trim()).getTime()
+}
 
 async function gather(ws, options) {
   const { engine } = kit
@@ -21,11 +29,39 @@ async function gather(ws, options) {
   const state = kit.readSourceState(ws)
   const items = Object.entries(state).flatMap(([source, value]) => Object.entries(value?.items ?? {})
     .map(([id, item]) => ({ source, id, urls: [item.url, ...(item.urls ?? [])].filter(Boolean) })))
-  const open = kit.tasksOf(kit.graphNow(ws)).filter((task) => kit.OPEN.has(task.marker)).map((task) => ({ ...task, urls: new Set(kit.urlsIn(task.text)) }))
-  const twice = items.map((item) => ({ ...item, lines: open.filter((task) => item.urls.some((url) => task.urls.has(url))) }))
-    .filter((item) => item.lines.length > 1).map((item) => `${item.source} ${item.id}: ${item.lines.map((task) => task.file).join(", ")}`)
+  const tasks = engine.openTasksOf(ws)
+  const twice = items.map((item) => ({ ...item, lines: tasks.filter((task) => item.urls.some((url) => task.links.includes(kit.normalUrl(url)))) }))
+    .filter((item) => item.lines.length > 1).map((item) => `${item.source} ${item.id}: ${item.lines.map((task) => `${task.path}:${task.line}`).join(", ")}`)
+  // An item and the tracked items it covers or that cover it are one piece of work: the engine joins
+  // their links on one task when exactly one task stands for them (both directions counted together).
+  // A fresh item (first seen after the --since commit) whose own line is apart from that one task fails:
+  // it is the work's own mistake (an item with a node the owner chose is placed on purpose). Everything else is a notice for the owner: no --since, an item that
+  // was there before, or two or more tasks. Tasks are found as the engine finds them (`openTasksOf`).
+  const apart = []
+  const ambiguous = []
+  const since = options.since ? committedAt(ws, options.since) : null
+  const tasksOf = (urls) => {
+    const set = new Set(urls.map(kit.normalUrl))
+    return new Map(tasks.filter((task) => task.links.some((url) => set.has(url))).map((task) => [`${task.path}:${task.line}`, task]))
+  }
+  for (const [source, value] of Object.entries(state)) {
+    if (!listed.some((one) => one.name === source && one.kind === "items" && one.marker !== "")) continue
+    for (const [id, item] of Object.entries(value?.items ?? {})) {
+      // The one who covers is the subject: a request an issue covers is not asked to join the issue's line.
+      if (item.ignored || !item.covers?.length) continue
+      const own = tasksOf([item.url, ...(item.urls ?? [])])
+      const found = engine.joinTargetsOf(ws, state, { id, covers: item.covers }, [item.url, ...(item.urls ?? [])], source)
+      const targets = tasksOf([...found.covered, ...found.covering])
+      if (!own.size || !targets.size || [...own.keys()].some((key) => targets.has(key))) continue
+      const where = [...new Set([...own.values(), ...targets.values()].map((task) => `${task.path}:${task.line}`))].join(", ")
+      const fresh = !item.node && since !== null && new Date(item.firstSeen ?? 0).getTime() > since
+      ;(targets.size === 1 && fresh ? apart : ambiguous).push(`${source} ${id}: ${where}`)
+    }
+  }
   const { issues } = await engine.check(ws)
   return {
+    apart,
+    ambiguous,
     errors: engine.errorsOf(issues).map((issue) => issue.message),
     unsaved: kit.uncommitted(ws, ["sources.json"], { pages: options.only }),
     twice,
@@ -53,6 +89,10 @@ function evaluate(facts, options) {
     { id: "once", ok: !facts.twice.length,
       message: facts.twice.length ? { en: `Outside items open on more than one line: ${facts.twice.slice(0, 5).join("; ")}. Keep one line per item.`, ko: `열린 줄이 둘 이상인 외부 항목이 있습니다: ${facts.twice.slice(0, 5).join("; ")}. 항목마다 한 줄만 둘 것.` }
         : { en: "Each outside item is open on one line at most.", ko: "외부 항목마다 열린 줄이 하나 이하입니다." } },
+    { id: "joined", ok: !(facts.apart ?? []).length,
+      message: (facts.apart ?? []).length ? { en: `An item and the outside item it covers are open on separate lines: ${facts.apart.slice(0, 5).join("; ")}. Move the item's link onto that task and delete the item's own line.`, ko: `항목과 그 항목이 다루는 외부 항목의 열린 줄이 따로 있습니다: ${facts.apart.slice(0, 5).join("; ")}. 항목의 링크를 그 할 일로 옮기고 항목의 줄은 지울 것.` }
+        : (facts.ambiguous ?? []).length ? { en: `Notice: an item's own line stays apart from the task of what it covers (more than one task stands for it, the item is older than --since, no --since was given, or the owner chose its node): ${facts.ambiguous.slice(0, 5).join("; ")}. Leave the lines and ask the owner.`, ko: `알림: 항목의 줄이 다루는 항목의 할 일과 따로 있습니다(그 할 일이 둘 이상이거나, 항목이 --since보다 오래됐거나, --since가 없거나, 사용자가 노드를 정함): ${facts.ambiguous.slice(0, 5).join("; ")}. 줄을 그대로 두고 사용자에게 물을 것.` }
+        : { en: "An item and the tracked item it covers share one task.", ko: "항목과 그 항목이 다루는 추적 항목이 한 할 일에 있습니다." } },
     doneCheck(facts.done, options["allow-done"] ?? []),
     { id: "node-rules", ok: !facts.errors.length,
       message: facts.errors.length ? { en: `The node rules fail: ${facts.errors.join(" ")}`, ko: `노드 규칙을 어겼습니다: ${facts.errors.join(" ")}` } : { en: "The node rules hold.", ko: "노드 규칙을 지킵니다." } },

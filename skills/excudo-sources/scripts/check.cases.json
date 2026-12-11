@@ -149,5 +149,81 @@
       "--allow-done",
       "Update the guide"
     ]
+  },
+  {
+    "name": "an item and what it covers on separate lines",
+    "expect": "fail",
+    "facts": {
+      "errors": [],
+      "unsaved": [],
+      "twice": [],
+      "named": [
+        {
+          "name": "jira",
+          "fetchedAt": "2026-10-14T02:50:00Z"
+        }
+      ],
+      "now": "2026-10-14T03:00:00Z",
+      "apart": [
+        "jira PRJ-12: notes/journals/2026_10_14.md, notes/projects/Inbox.md"
+      ]
+    }
+  },
+  {
+    "name": "an item and what it covers on one line",
+    "expect": "pass",
+    "facts": {
+      "errors": [],
+      "unsaved": [],
+      "twice": [],
+      "named": [
+        {
+          "name": "jira",
+          "fetchedAt": "2026-10-14T02:50:00Z"
+        }
+      ],
+      "now": "2026-10-14T03:00:00Z",
+      "apart": []
+    }
+  },
+  {
+    "name": "two tasks stand for the covered item so the lines stay apart",
+    "expect": "pass",
+    "facts": {
+      "errors": [],
+      "unsaved": [],
+      "twice": [],
+      "apart": [],
+      "ambiguous": [
+        "jira PRJ-12: notes/journals/2026_10_14.md, notes/projects/Inbox.md"
+      ],
+      "named": [
+        {
+          "name": "jira",
+          "fetchedAt": "2026-10-14T02:50:00Z"
+        }
+      ],
+      "now": "2026-10-14T03:00:00Z"
+    }
+  },
+  {
+    "name": "an older pair apart is only a notice",
+    "expect": "pass",
+    "facts": {
+      "errors": [],
+      "unsaved": [],
+      "twice": [],
+      "apart": [],
+      "ambiguous": [
+        "jira PRJ-7: notes/projects/Inbox.md"
+      ],
+      "named": [
+        {
+          "name": "jira",
+          "fetchedAt": "2026-10-14T02:50:00Z"
+        }
+      ],
+      "now": "2026-10-14T03:00:00Z"
+    }
   }
 ]

@@ -139,7 +139,7 @@ test("where two places changed the same line the later wins, and the earlier is 
   ago(join(ws.graphDir, "Board.md"), 3)
   const result = mirror(ws, "plans", { settle: 0 })
   assert.equal(result.decision, "merged")
-  assert.match(read(ws, "Board.md"), /\t- read a short novel\n- Overlapping edits · Board [^\n]+\n\t- read a long novel/)
+  assert.match(read(ws, "Board.md"), /\t- read a short novel\n- Overlapping edits, Board [^\n]+\n\t- read a long novel/)
   assert.match(read(ws, "Home.md"), /\t- TODO read a short novel\n/)
 })
 
@@ -461,4 +461,92 @@ test("a text prepared again becomes the newest kept one, so a full history does 
   const late = mirror(ws, "plans", { settle: 0, notes: { keep: asNote(first) } })
   assert.equal(late.decision, "same")
   assert.match(read(ws, "Board.md"), /item 19/)
+})
+
+test("a note block starting with the item marker is items of the topic above it, and a marker alone is dropped", async () => {
+  const ws = await repo()
+  const note = { markers: 2, blocks: [
+    { heading: "Life", lines: ["ㄴ renew the license"] },
+    { heading: "ㄴ call the bank", lines: ["  ㄴ ask about fees", "ㄴ"] },
+    { heading: "ㄴ", lines: ["ㄴ pay the rent"] },
+    { heading: "Books", lines: [] },
+  ] }
+  const result = mirror(ws, "plans", { settle: 0, notes: { keep: note } })
+  assert.ok(!result.list.some((line) => /ㄴ/.test(line)))
+  assert.deepEqual(result.list, ["- Life", "\t- pay the rent", "\t- call the bank", "\t\t- ask about fees", "\t- renew the license", "- Books", "\t- read a novel"])
+  // As the first block, the marker line is the topic.
+  const first = mirror(await repo(), "plans", { settle: 0, notes: { keep: { markers: 2, blocks: [{ heading: "ㄴ Errands", lines: ["ㄴ post office"] }, { heading: "ㄴ", lines: [] }] } } })
+  assert.ok(first.list.includes("- Errands"))
+  assert.ok(first.list.includes("\t- post office"))
+  assert.ok(!first.list.some((line) => /ㄴ/.test(line)))
+})
+
+test("an export part written as a note reads and writes the note's shape, and the change of shape is no edit", async () => {
+  const ws = await repo()
+  mirror(ws, "plans", { settle: 0 })
+  assert.match(region(ws), /^### Life\n- pay the rent/)
+  ws.mirrors = [{ ...MIRROR, places: MIRROR.places.map((place) => place.export ? { ...place, shape: "note" } : place) }]
+  const first = mirror(ws, "plans", { settle: 0 })
+  assert.equal(first.decision, "same")
+  assert.ok(first.wrote.includes("export:weekly#Plans"))
+  assert.equal(region(ws), "Life\n- pay the rent\n- call the bank\n\nBooks\n- read a novel")
+  assert.equal(mirror(ws, "plans", { settle: 0 }).decision, "same")
+  // An edit in the note shape: an item under a block after a blank line, and one nested.
+  const file = join(ws.root, "weekly.md")
+  writeFileSync(file, readFileSync(file, "utf8").replace("Books\n- read a novel", "Books\n- read a novel\n  - the first chapter\n\nFilms\n- see a film\n\n- one more book"))
+  const result = mirror(ws, "plans", { settle: 0 })
+  assert.equal(result.decision, "taken")
+  // A `- item` line is an item wherever it stands: after a blank line it joins the block above.
+  assert.deepEqual(result.list.slice(-6), ["- Books", "\t- read a novel", "\t\t- the first chapter", "- Films", "\t- see a film", "\t- one more book"])
+  assert.match(read(ws, "Board.md"), /- Books\n\t- read a novel\n\t\t- the first chapter\n- Films\n\t- see a film\n\t- one more book/)
+  assert.match(region(ws), /Books\n- read a novel\n {2}- the first chapter\n\nFilms\n- see a film\n- one more book/)
+})
+
+test("an export shape other than the note's, or on another place, is refused", async () => {
+  const ws = await repo()
+  for (const shape of ["", "list", null, 1]) {
+    ws.mirrors = [{ name: "plans", places: [{ page: "Home", section: "Plans" }, { export: "weekly", region: "Plans", shape }] }]
+    assert.throws(() => mirrorsOf(ws), /places\[1\]\.shape/)
+  }
+  ws.mirrors = [{ name: "plans", places: [{ page: "Home", section: "Plans", shape: "note" }, { export: "weekly", region: "Plans" }] }]
+  assert.throws(() => mirrorsOf(ws), /places\[0\]\.shape/)
+  ws.mirrors = [{ name: "plans", places: [{ page: "Home", section: "Plans" }, { export: "weekly", region: "Plans", shape: "note" }] }]
+  assert.equal(mirrorsOf(ws)[0].places[1].shape, "note")
+})
+
+test("a board with an item marker reads a top line starting with it as an item of the topic above, and drops an empty one", async () => {
+  const ws = await repo()
+  ws.mirrors = [{ ...MIRROR, places: MIRROR.places.map((place) => place.board ? { ...place, item: "ㄴ" } : place) }]
+  mirror(ws, "plans", { settle: 0 })
+  put(ws.root, "Board.md", read(ws, "Board.md").replace("- Books\n\t- read a novel\n", "- Books\n\t- read a novel\n- ㄴ buy a lamp\n\t- the tall one\n- ㄴ\n- ㄴ\n\t- ㄴ call the shop\n\t- ㄴ\n"))
+  const result = mirror(ws, "plans", { settle: 0 })
+  assert.equal(result.decision, "taken")
+  assert.ok(!result.list.some((line) => /ㄴ/.test(line)))
+  assert.deepEqual(result.list.slice(result.list.indexOf("- Books")), ["- Books", "\t- read a novel", "\t- buy a lamp", "\t\t- the tall one", "\t\t- call the shop"])
+  // The board still holds marker lines at the top: it is written again in the list's shape, once.
+  assert.ok(result.wrote.includes("board:Board"))
+  assert.doesNotMatch(read(ws, "Board.md"), /ㄴ/)
+  assert.match(read(ws, "Board.md"), /- Books\n\t- read a novel\n\t- buy a lamp\n\t\t- the tall one\n\t\t- call the shop\n/)
+  const again = mirror(ws, "plans", { settle: 0 })
+  assert.equal(again.decision, "same")
+  assert.ok(!again.wrote.includes("board:Board"))
+  // Without a topic above, the first marker line is the topic.
+  const lone = await repo()
+  lone.mirrors = ws.mirrors
+  put(lone.root, "Board.md", "# Board\nThe board.\n\n- ㄴ Errands\n\t- post\n")
+  assert.ok(mirror(lone, "plans", { settle: 0, dryRun: true }).list.includes("- Errands"))
+})
+
+test("lines of an overlap that hold no text make no overlap item", async () => {
+  const ws = await repo()
+  mirror(ws, "plans", { settle: 0 })
+  // The board's line is emptied, then the page changes it: the earlier edit has nothing worth keeping.
+  put(ws.root, "Board.md", read(ws, "Board.md").replace("\t- read a novel", "\t- "))
+  ago(join(ws.graphDir, "Board.md"), 5)
+  put(ws.root, "Home.md", read(ws, "Home.md").replace("TODO read a novel", "TODO read a long novel"))
+  ago(join(ws.graphDir, "Home.md"), 3)
+  const result = mirror(ws, "plans", { settle: 0 })
+  assert.deepEqual(result.overlap, [])
+  assert.doesNotMatch(read(ws, "Board.md"), /Overlapping/)
+  assert.match(read(ws, "Board.md"), /\t- read a long novel\n$/)
 })

@@ -63,7 +63,7 @@ npx --no-install excudo ingest <name> <file> --dry-run
 
 Show the owner the new items and where each would go: `key` (an owner's node that already names the
 item's key, such as a branch line; knowledge nodes do not count), `source` (the source's node) or `journal` (today's journal, placed
-later like any journal item). Ask about destinations that look wrong. To change one, set `"node"` on
+later like any journal item). Also show each `attached` item and the task it would join; if the owner does not want that, set `"node"` on the item so it gets its own line there. Ask about destinations that look wrong. To change one, set `"node"` on
 that item; to stop an item from ever being added, set `"skip": true`. When the owner asked to bring
 the items in, or agrees now, apply and save:
 
@@ -72,7 +72,14 @@ npx --no-install excudo ingest <name> <file>
 npx --no-install excudo save "<what was collected>"
 ```
 
-The engine adds each new open item once, as `- TODO <title> [<key or label>](<url>)` in the lead of
+`covers` holds only the pages the item's work stands for (the request an issue's description links); leave
+out reference links such as an announcement. When the item covers an item that a task source tracks and one open
+task has that item's link, or another tracked item covers the new item and one open task has that item's link,
+the engine adds no line: counting both directions together, exactly one such task takes the new item's
+`[<key or label>](<url>)` in its first line, next to the other link (before it for a covered item, after it
+for a covering one), and the engine lists the item as `attached`, not `added`. Only the very same link
+counts (a `#comment` part makes another link), a source that brings plain lines (`marker: ""`) takes no part,
+and with two or more such tasks the item gets a new line. The engine adds each new open item once, as `- TODO <title> [<key or label>](<url>)` in the lead of
 its node (above the first section heading), and never adds
 an item the memo has already had, even one the owner removed or archived. Finished items are never
 added. `closed` lists items finished at the source but still open in the memo; `gone` lists items a
@@ -89,7 +96,8 @@ Nobody can answer, and the run itself is the owner's standing request to bring t
 run may hand you items it already collected (files named in its prompt): use them instead of opening
 the browser. A source that needed signing in or failed is skipped and named in the report; never
 ingest an empty list in its place. Apply each source without asking, with these limits: when an open
-task in the memo already describes an item's work without its key, append the item's
+task in the memo already describes an item's work without its key (the engine itself joins an item to
+the task of an item it `covers` or that covers it and reports it as `attached`, so only what words alone reveal is yours), append the item's
 `[<key>](<url>)` to that task's line instead of adding a new one; leave every other item where the
 engine places it rather than guessing a node; leave `closed` and `gone` as questions for the owner;
 never mark anything `DONE` yourself (what the engine `settled` stays as it did). Then save, run the
@@ -113,13 +121,19 @@ After bringing items in, run the skill's check for the sources you took in, with
 started from. It fails when a task was closed since that the engine did not settle; add
 `--allow-done "<task words>"` once for each task the owner said is finished. When you saved only your own pages (`save --only <page>`, as a scheduled run does while someone
 writes elsewhere in the memo), give the check the same pages with `--only <page>`. Fix
-what it reports, save and rerun it until it passes. This skill's scripts are in its folder: `.agents/skills/excudo-sources/scripts/` from the workspace root
+what it reports, save and rerun it until it passes. `joined` counts the tasks that stand for the items an item covers and for those that cover it, both
+directions together, as the engine does, and finds tasks as the engine does (continuation lines count, code does not).
+It fails only when the item is fresh (first seen after the `--since` commit) and its own line is apart from exactly one such
+task: move the item's link
+`[<key>](<url>)` onto that task's first line, next to the other item's link, and delete the item's own line
+(the item is `noted`, so no collection brings it back). Everything else is only a notice: no `--since`, an item
+that was there before it, an item the owner gave a `node`, or two or more such tasks. Leave the lines and ask the owner. If `joined` fails on a line that cannot be merged (the shape differs from the one the engine writes (marker, title, link), or it has child blocks or continuation lines), leave the line as it is, name the failure and its reason in the report, and ask the owner. This skill's scripts are in its folder: `.agents/skills/excudo-sources/scripts/` from the workspace root
 (`~/.agents/skills/…` for skills installed with `--global`).
 
 ```sh
 node .agents/skills/excudo-sources/scripts/check.mjs --source <name> --since <commit>
 ```
 
-Report per source: how many items were new and where they went, how many were already in the memo,
+Report per source: how many items were new and where they went, which `attached` items joined which task (and the `joined` notices), how many were already in the memo,
 the tasks the engine `settled`, the `closed` and `gone` questions with the owner's answers, and the
 check's result. Mention the tabs you closed.

@@ -27,6 +27,24 @@ For example, `  ㄴchild` and `  ㄴ child` under `- parent` both become a child
 
 Depth stays the same, and writing still uses `- text`. Without `item`, the marker stays in the text.
 
+An export place with `shape: "note"` holds its part the way a note does: a topic line, its items below it
+after `item` (default `- `), two spaces deeper per level, and a blank line between topics. Only `"note"` is
+accepted, and only on an export place. Reading follows the note's rules (below). A `### Topic` line is
+always a topic and a `- item` line is always an item, so a part still written the old way is read as the
+same list, and the first run after the change only rewrites the part in the note's shape.
+
+A board place accepts `item` too. A top line starting with the marker is an item of the topic above it,
+and the lines indented under it follow one level down; without a topic above, its text after the marker is
+a topic. A marker removed from a line one level down or deeper is removed the same way. A line holding only
+the marker is dropped. Writing stays the board's own tab shape, and a board that still holds marker lines is written again in the list's shape, once.
+
+In a note, a block that follows a blank line normally starts with its topic. If that first line starts with the
+`item` marker (the trimmed value), the whole block is items of the topic above it, and its first line is
+no longer a topic. In the first block of the part, with no topic above, the text after the marker is the
+topic. A line that holds only the marker is dropped, as a topic or as an item.
+
+An overlap item keeps only the lines that hold text. If none is left, no overlap item is written.
+
 Every place shows the list in its own shape, a topic with its items below it. In a page with
 `tasks`, an item is a task: a new one is written as `TODO`, a finished one leaves the list and stays
 on the page, and a link at the end of a line stays the page's own. Each place remembers what it held

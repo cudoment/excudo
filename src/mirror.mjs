@@ -23,11 +23,18 @@
 //   (`- ### Topic`) with its items indented below. With `tasks`, items are tasks: their markers are not
 //   part of the text, a new item is written as a task, and a finished one leaves the list (it stays on
 //   the page under the item above it). A link at the end of a line (` · [[Node]]`) is the page's own.
-// - `{ export, region, item }`: a kept part of an export file: `### Topic` and `- item` lines;
-//   an optional `item` marker is stripped when reading items.
-// - `{ board }`: a page whose body the website's board shows and edits, in the list's own shape.
+// - `{ export, region, item, shape }`: a kept part of an export file: `### Topic` and `- item` lines;
+//   an optional `item` marker is stripped when reading items. With `shape: "note"` the part is written
+//   and read the way a note is (below); a part still holding `### Topic` and `- item` lines is read
+//   as it is, so the change of shape alone is no edit.
+// - `{ board, item }`: a page whose body the website's board shows and edits, in the list's own shape.
+//   With `item`, a top line starting with the marker is an item of the topic above it, and an empty
+//   marker line is dropped; a board holding marker lines is written again in the list's shape.
 // - `{ note, item }`: a note source's marked part, read by the workspace and given to the run: a topic
-//   line, then its items starting with `item` (default `- `), two spaces deeper per level.
+//   line, then its items starting with `item` (default `- `), two spaces deeper per level. A block
+//   whose first line starts with the marker is items of the topic above it (the marker removed from
+//   the first topic's line when there is none), and a line holding only the marker is dropped.
+// An overlap item keeps only the lines that hold text; when none does, there is no item.
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
@@ -74,7 +81,8 @@ export function mirrorsOf(ws) {
       const kind = kinds[0]
       if (kind === "page" && (typeof place.section !== "string" || !place.section.trim())) bad(`places[${at}].section`)
       if (kind === "export" && (typeof place.region !== "string" || !place.region.trim())) bad(`places[${at}].region`)
-      if ((kind === "note" || kind === "export") && place.item !== undefined && (typeof place.item !== "string" || !place.item.trim())) bad(`places[${at}].item`)
+      if ((kind === "note" || kind === "export" || kind === "board") && place.item !== undefined && (typeof place.item !== "string" || !place.item.trim())) bad(`places[${at}].item`)
+      if (place.shape !== undefined && (kind !== "export" || place.shape !== "note")) bad(`places[${at}].shape`)
       const id = `${kind}:${place[kind]}${place.section ? `#${place.section}` : place.region ? `#${place.region}` : ""}`
       if (ids.has(id)) bad(`places[${at}]`)
       ids.add(id)
@@ -95,9 +103,40 @@ const readState = (ws, name) => { try { return JSON.parse(readFileSync(stateFile
 const writeState = (ws, name, state) => { mkdirSync(dirname(stateFile(ws, name)), { recursive: true }); writeAtomic(stateFile(ws, name), `${JSON.stringify(state, null, 2)}\n`) }
 
 /** Board shape: every line an item, tabs for depth; a line written under an item becomes an item one deeper. */
-function boardLines(text) {
+function boardLines(text, prefix) {
   const out = boardText(text)
-  return out ? out.split("\n").map((line) => line.replace(/^(\t*) {2}(?=\S)/, (whole, tabs) => `${tabs}\t- `)) : []
+  const lines = out ? out.split("\n").map((line) => line.replace(/^(\t*) {2}(?=\S)/, (whole, tabs) => `${tabs}\t- `)) : []
+  const mark = prefix?.trim()
+  if (!mark) return lines
+  // With an item marker, a top line starting with it is an item of the topic above (its own lines follow
+  // one level down), a line left empty is dropped, and a marker below is removed.
+  const unmark = (text) => (text.startsWith(mark) ? text.slice(mark.length).trimStart() : text)
+  const kept = []
+  let shift = 0
+  let topic = false
+  let last = -1
+  for (const line of lines) {
+    const [, tabs, text] = line.match(/^(\t*)-\s?(.*)$/) ?? [line, "", line]
+    let depth = tabs.length
+    let value = text
+    if (depth === 0) {
+      shift = 0
+      if (text.startsWith(mark)) {
+        value = unmark(text)
+        if (topic) shift = 1
+        else if (value.trim()) topic = true
+        if (!value.trim()) continue
+        depth = shift
+      } else topic = true
+    } else {
+      depth += shift
+      if (value.startsWith(mark)) { value = unmark(value); if (!value.trim()) continue }
+    }
+    depth = Math.min(depth, last + 1)
+    kept.push(`${"\t".repeat(depth)}- ${value}`)
+    last = depth
+  }
+  return kept
 }
 
 /** The page file of a page name, or undefined. */
@@ -277,18 +316,54 @@ function regionLines(list) {
   })
 }
 
-/** A note's marked part (`{ blocks: [{ heading, lines }] }`) in the list's shape. */
+/**
+ * A note's marked part (`{ blocks: [{ heading, lines }] }`) in the list's shape. A block whose first line
+ * starts with the item marker is items of the topic above it, all its lines read as items; the first
+ * block of the part has no topic above, so its first line is a topic with the marker removed. A line
+ * left empty after the marker is dropped, in either place. A block with `fixed` (a `### Topic` of an
+ * export) is always a topic.
+ */
 function noteList(data, prefix) {
   const mark = prefix.trim()
+  const starts = (text) => (mark === "-" ? /^-(\s|$)/.test(text) : text.startsWith(mark))
+  const itemOf = (raw) => {
+    const match = String(raw).match(/^( *)(.*)$/)
+    let text = match[2]
+    if (text.startsWith(mark)) text = text.slice(mark.length)
+    else {
+      const bare = text.replace(/^-\s+/, "")
+      text = bare !== text && bare.startsWith(mark) ? bare.slice(mark.length) : bare
+    }
+    return { depth: Math.floor(match[1].length / 2) + 1, text: text.trim() }
+  }
+  let topic = false
   return (data?.blocks ?? []).flatMap((block) => {
-    const heading = String(block.heading ?? "").trim()
-    const items = (block.lines ?? []).map((line) => {
-      const match = String(line).match(/^( *)(.*)$/)
-      const text = match[2].startsWith(mark) ? match[2].slice(mark.length) : match[2].replace(/^-\s+/, "")
-      return { depth: Math.floor(match[1].length / 2) + 1, text: text.trim() }
-    }).filter((item) => item.text)
+    const head = String(block.heading ?? "")
+    const own = head.trim()
+    const rest = (block.lines ?? []).map(itemOf)
+    if (!block.fixed && own && starts(own) && topic) {
+      return [itemOf(head), ...rest].filter((item) => item.text).map((item) => `${"\t".repeat(item.depth)}- ${item.text}`)
+    }
+    const heading = !block.fixed && own && starts(own) ? own.slice(mark.length).trim() : own
+    const items = rest.filter((item) => item.text)
+    if (heading) topic = true
     return heading ? [`- ${heading}`, ...items.map((item) => `${"\t".repeat(item.depth)}- ${item.text}`)] : items.map((item) => `- ${item.text}`)
   })
+}
+/** An export part written as a note is read as a note's blocks: a `### Topic` and a `- item` line keep their old meaning, so the change of shape is no edit. */
+function noteBlocks(lines) {
+  const blocks = []
+  let open = false
+  for (const line of lines) {
+    if (!line.trim()) { open = false; continue }
+    const topic = line.match(/^#{3,6}\s+(.+)$/)
+    if (topic) { blocks.push({ heading: topic[1].trim(), lines: [], fixed: true }); open = true; continue }
+    if (open || /^ *- /.test(line)) {
+      if (!blocks.length) blocks.push({ heading: "", lines: [] })
+      blocks.at(-1).lines.push(line)
+    } else { blocks.push({ heading: line, lines: [] }); open = true }
+  }
+  return { blocks }
 }
 /** The list as a note's text: a topic line, its items after `prefix`, two spaces deeper per level, a blank line between topics. */
 function noteLines(list, prefix) {
@@ -342,13 +417,19 @@ function readPlace(ws, place, notes) {
     const to = lines.findIndex((line, j) => j > from && line.trim() === close)
     if (from < 0 || to < 0) return { error: format(ws.labels.messages["mirror-place-missing"], { place: place.id }) }
     const pad = exp.sections.find((section) => section.keep === place.region).pad ?? 0
-    return { lines: regionList(lines.slice(from + 1, to), place.item), text, file: exp.path, mtime: statSync(exp.path).mtimeMs, from, to, pad }
+    const read = place.shape === "note" ? noteList(noteBlocks(lines.slice(from + 1, to)), place.item ?? "- ") : regionList(lines.slice(from + 1, to), place.item)
+    return { lines: read, text, file: exp.path, mtime: statSync(exp.path).mtimeMs, from, to, pad }
   }
   const file = pagePath(ws, place.kind === "page" ? place.page : place.board)
   if (!file) return { error: format(ws.labels.messages["mirror-place-missing"], { place: place.id }) }
   const text = readFileSync(file, "utf8")
   const mtime = statSync(file).mtimeMs
-  if (place.kind === "board") return { lines: boardLines(boardParts(text, ws.labels.region).body), text, file, mtime }
+  if (place.kind === "board") {
+    const body = boardParts(text, ws.labels.region).body
+    const lines = boardLines(body, place.item)
+    // With an item marker, a body that reads differently without it holds marker lines: it is written in the list's shape.
+    return { lines, text, file, mtime, reshape: Boolean(place.item) && !same(lines, boardLines(body)) }
+  }
   const parsed = readSection(text, place.section, Boolean(place.tasks))
   if (parsed.error) return { error: format(ws.labels.messages["mirror-place-missing"], { place: place.id }) }
   return { lines: sectionList(parsed), text, file, mtime, parsed }
@@ -359,7 +440,7 @@ function placeText(ws, place, read, list) {
   if (place.kind === "page") return writeSection(read.parsed, list, Boolean(place.tasks))
   if (place.kind === "board") return withBody(boardParts(read.text, ws.labels.region), list.join("\n"))
   const lines = read.text.split("\n")
-  const inner = regionLines(list)
+  const inner = place.shape === "note" ? noteLines(list, place.item ?? "- ") : regionLines(list)
   const pad = Array(read.pad).fill("")
   return [...lines.slice(0, read.from + 1), ...(inner.length ? [...pad, ...inner, ...pad] : pad), ...lines.slice(read.to)].join("\n")
 }
@@ -428,7 +509,9 @@ export function mirror(ws, name, { notes = {}, dryRun = false, now = Date.now(),
       // The later edit wins where both changed the same lines; the earlier lines go to the overlap item.
       const merged = mergeLines(edit.base, list, edit.lines)
       list = merged.lines
-      if (merged.conflicts.length) result.overlap.push({ place: edit.place.label, at: edit.at, lines: merged.conflicts })
+      // Empty lines are no edit worth keeping: with none left, there is no overlap item.
+      const kept = merged.conflicts.filter((line) => line.replace(/^\t*-?\s*/, "").trim())
+      if (kept.length) result.overlap.push({ place: edit.place.label, at: edit.at, lines: kept })
       result.places.push({ id: edit.place.id, changed: true, at: new Date(edit.at).toISOString() })
       // What a note held is now in the list: it is the note's base, so the same text is not taken again
       // while the note waits to be written, and what it lacks is not read as removed.
@@ -464,7 +547,8 @@ export function mirror(ws, name, { notes = {}, dryRun = false, now = Date.now(),
     }
     if (read.missing) continue
     bases[place.id] = list
-    if (same(read.lines, list)) continue
+    // A part not yet written in its own shape is rewritten even when it holds the same list.
+    if (same(read.lines, list) && place.shape !== "note" && !read.reshape) continue
     const text = placeText(ws, place, read, list)
     if (text !== read.text) writes.push({ place, read, text })
   }

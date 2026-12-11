@@ -15,7 +15,7 @@ Excudo(엑스쿠도, 패키지 `excudo`)는 개인화된 AI 환경을 지속적�
 메모를 만들고 엔진을 설치한 뒤 다음 단계를 확인하세요.
 
 ```sh
-npx -y excudo@^0.10.0 init my-memo
+npx -y excudo@^0.11.0 init my-memo
 cd my-memo
 npm install
 git init
@@ -47,7 +47,7 @@ npx --no-install excudo site --open
 1. Node.js가 22.16 이상인지 확인합니다(`node --version`). 아니면 멈추고 https://nodejs.org 를 안내합니다.
 2. 폴더 이름과 파일의 언어(`en` 또는 `ko`)를 한 번만 묻고, 이후에는 다시 묻지 않습니다. 사용자가 한국어를 읽지 않으면 `en`을 고릅니다. 파일의 언어와 관계없이 사용자와는 사용자의 언어(일본어, 중국어 등)로 계속 대화합니다.
 3. 전역 설치는 하지 않습니다. `npm install -g`도, npm 자체 캐시를 제외한 새 폴더 밖의 변경도 하지 않습니다.
-4. `npx -y excudo@^0.10.0 init <폴더> --locale <언어>`를 실행한 뒤 다음 한 줄을 실행합니다: `cd <폴더> && npm install && git init && npx --no-install excudo start --report --json`. `init` 뒤의 모든 명령은 `<폴더>` 안에서 실행합니다. `init`은 git을 실행하지 않으므로 `git init`도 순서에 들어 있습니다.
+4. `npx -y excudo@^0.11.0 init <폴더> --locale <언어>`를 실행한 뒤 다음 한 줄을 실행합니다: `cd <폴더> && npm install && git init && npx --no-install excudo start --report --json`. `init` 뒤의 모든 명령은 `<폴더>` 안에서 실행합니다. `init`은 git을 실행하지 않으므로 `git init`도 순서에 들어 있습니다.
 5. 보고서(`--report --json`)를 읽어 확인합니다. `workspace`, `install`, `git`, `skills` 단계가 모두 `done`이면 설치에 성공한 것입니다. `done`이 아닌 단계가 있으면 그 단계의 `id`와 `state`를 보여 주고 사용자에게 어떻게 할지 묻습니다. 원인을 짐작하거나 다른 명령을 실행하지 않습니다.
 6. 명령이 실패하면 멈추고 오류 출력의 마지막 몇 줄을 보여 준 뒤 사용자에게 묻습니다. 임의로 고치거나 다른 명령을 시도하지 않습니다.
 7. 마지막에 남은 다음 단계, 곧 `stoppedAt`이 가리키는 단계를 사용자에게 넘깁니다. 그 단계의 `run`, `ask`, `setting`을 그대로 전하고 직접 실행하지는 않습니다.
@@ -224,7 +224,7 @@ npx skills add cudoment/excudo
 npm 게시 뒤에는 다음을 씁니다.
 
 ```sh
-npx -y excudo@^0.10.0 init my-memo --locale ko
+npx -y excudo@^0.11.0 init my-memo --locale ko
 cd my-memo
 npm install
 git init

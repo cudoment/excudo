@@ -15,7 +15,7 @@ skills and automation, where work, learning and creative results get made.
 Create a memo, install its engine and see the next step.
 
 ```sh
-npx -y excudo@^0.10.0 init my-memo
+npx -y excudo@^0.11.0 init my-memo
 cd my-memo
 npm install
 git init
@@ -47,7 +47,7 @@ The agent follows these rules and runs only the commands of rule 4 and the repor
 1. Check that Node.js is 22.16 or later (`node --version`); if not, stop and point to https://nodejs.org.
 2. Ask the folder name and the language of the files (`en` or `ko`) once, then use them without asking again. Choose `en` unless the owner reads Korean (`ko`). Whatever the file language is, keep talking to the owner in the owner's own language (Japanese, Chinese or any other).
 3. Never install anything globally: no `npm install -g`, and no change outside the new folder apart from npm's own cache.
-4. Run `npx -y excudo@^0.10.0 init <folder> --locale <language>`, then this one line: `cd <folder> && npm install && git init && npx --no-install excudo start --report --json`. Every command after `init` runs inside `<folder>`; `init` does not run git, so `git init` is part of the sequence.
+4. Run `npx -y excudo@^0.11.0 init <folder> --locale <language>`, then this one line: `cd <folder> && npm install && git init && npx --no-install excudo start --report --json`. Every command after `init` runs inside `<folder>`; `init` does not run git, so `git init` is part of the sequence.
 5. Read the report (`--report --json`) to verify. The install succeeded when the steps `workspace`, `install`, `git` and `skills` are all `done`. For each of them that is not, show its `id` and `state` and ask the owner what to do; do not guess a cause or run anything else.
 6. When a command fails, stop, show the last lines of its error output and ask the owner; never improvise a fix or another command.
 7. Finish by handing the owner the next remaining step, the one named by `stoppedAt`: relay its `run`, `ask` and `setting` verbatim and do not run it yourself.
@@ -224,7 +224,7 @@ copying them, so they change with the clone: `skills --link --force` (`skills --
 After the npm package is published:
 
 ```sh
-npx -y excudo@^0.10.0 init my-memo --locale en
+npx -y excudo@^0.11.0 init my-memo --locale en
 cd my-memo
 npm install
 git init

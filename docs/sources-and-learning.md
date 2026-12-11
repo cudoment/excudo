@@ -33,7 +33,13 @@ before doing anything. It then runs the source's script in its page (`sources sc
 `- TODO <title> [<key>](<url>)`, in the lead of its node above the first section heading. A key
 that only a knowledge node names does not draw an item there. An item is `{ id, title, url }` with optional `done`, `state`,
 `marker` (`""` for a plain line), `node` (where it goes), `skip` (never add it) and `covers` (other
-pages its work stands for, such as the requests an issue's description links). An item the
+pages its work stands for, such as the requests an issue's description links). `covers` names only the pages the item's work stands for;
+leave out reference links such as an announcement. When the item covers an item that a source of tasks tracks
+and exactly one open task has that item's link, the new item does not get its own line: its link joins
+that task's first line before the covered link, and the result lists it as `attached`. The same holds
+the other way round, when a request arrives after the issue that covers it: its link follows the issue's.
+Both directions count together, and with two or more such tasks the item gets a new line. Only the very same
+link counts (a `#comment` part makes another link), and a source of plain lines (`marker: ""`) takes no part. An item with a `node` chosen by the owner is placed there on its own line and joins no task. An item the
 memo has had, linked anywhere in the graph or added before, never comes back, even after you remove
 or archive its line, and finished items are never added. `sources.json` beside `review.json`
 remembers what each source delivered; `snapshot` and `save` commit it with the graph. An item the

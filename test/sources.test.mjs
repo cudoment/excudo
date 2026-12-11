@@ -370,3 +370,221 @@ test("an items source's node is an inbox that may hold many tasks; other nodes a
   const large = (await check(ws)).issues.filter((item) => item.code === "node-large").map((item) => item.key)
   assert.deepEqual(large, ["node-large|Docs"])
 })
+
+const post = (n) => `https://board.example.com/p/${n}`
+const joined = { ...jira, node: "Inbox" }
+const requests = { name: "board", label: "board", url: "https://board.example.com/requests", node: "Inbox" }
+const mentions = { name: "mentions", url: "https://board.example.com/mentions", node: "Inbox", marker: "" }
+const request = (n, extra = {}) => ({ id: n, title: `Request ${n}`, url: post(n), ...extra })
+const tasksOf = (ws) => read(ws, "projects/Inbox.md").split("\n").filter((line) => /^- TODO/.test(line))
+const jiraLink = (key) => `[${key}](https://jira.example.com/browse/${key})`
+const inbox = (sources = [joined, requests, mentions]) => memo({ "projects/Inbox.md": "# Inbox\nOutside work waits here.\n" }, sources)
+
+test("an issue that covers a request joins the task the memo has for it and adds no line", async () => {
+  const ws = await inbox()
+  ingest(ws, "board", [request(5), request(6)], { now })
+  const plan = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { dryRun: true, now })
+  assert.deepEqual(plan.attached.map(({ id, to, line, with: link }) => [id, to, line, link]), [["PRJ-1", "projects/Inbox.md", 4, jiraLink("PRJ-1")]])
+  assert.deepEqual(plan.added, [])
+  assert.equal(tasksOf(ws).length, 2)
+  assert.ok(!read(ws, "projects/Inbox.md").includes("PRJ-1"), "a dry run changes nothing")
+
+  const result = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.deepEqual([result.attached.length, result.added.length], [1, 0])
+  assert.equal(read(ws, "projects/Inbox.md").split("\n")[result.attached[0].line - 1], `- TODO Request 5 ${jiraLink("PRJ-1")} [board](${post(5)})`)
+  assert.equal(tasksOf(ws).length, 2)
+  assert.ok(!existsSync(join(ws.graphDir, "journals")), "no journal line either")
+
+  // The item is the memo's now: with its line removed, a later collection does not bring it back.
+  writeFileSync(join(ws.graphDir, "projects/Inbox.md"), read(ws, "projects/Inbox.md").replace(/- TODO Request 5.*\n/, ""))
+  const again = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.deepEqual([again.added.length, again.attached.length, again.known], [0, 0, 1])
+})
+
+test("a covers link no task source tracks is no task to join: the request's task takes the issue even when an announcement has one too", async () => {
+  const ws = await inbox()
+  ingest(ws, "board", [request(5)], { now })
+  writeFileSync(join(ws.graphDir, "projects/Inbox.md"), `${read(ws, "projects/Inbox.md")}- TODO Read the announcement [wiki](${post(90)})\n`)
+  const result = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5), post(90)] })], { now })
+  assert.deepEqual([result.attached.length, result.added.length], [1, 0])
+  assert.deepEqual(tasksOf(ws), [`- TODO Request 5 ${jiraLink("PRJ-1")} [board](${post(5)})`, `- TODO Read the announcement [wiki](${post(90)})`])
+  // A second issue for the same request joins the same task.
+  assert.equal(ingest(ws, "jira", [issue("PRJ-2", { covers: [post(5)] })], { now }).attached.length, 1)
+})
+
+test("a request and the issue that covers it make one task, whichever source brings the item second", async () => {
+  const ws = await inbox()
+  ingest(ws, "board", [request(5)], { now })
+  const issues = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.deepEqual([issues.added.length, issues.attached.length], [0, 1])
+  assert.deepEqual(tasksOf(ws), [`- TODO Request 5 ${jiraLink("PRJ-1")} [board](${post(5)})`])
+
+  // The issue first, the request after: the request's link follows the issue's.
+  const reverse = await inbox()
+  assert.equal(ingest(reverse, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now }).added.length, 1)
+  const second = ingest(reverse, "board", [request(5)], { now })
+  assert.deepEqual([second.added.length, second.attached.length], [0, 1])
+  assert.deepEqual(tasksOf(reverse), [`- TODO Work on PRJ-1 ${jiraLink("PRJ-1")} [board](${post(5)})`])
+})
+
+test("two items of one collection make one task in either order, and a chain of covers joins in one order only", async () => {
+  const parent = issue("PRJ-3", { covers: [issue("PRJ-4").url] })
+  for (const [list, first] of [[[parent, issue("PRJ-4")], "PRJ-3"], [[issue("PRJ-4"), parent], "PRJ-4"]]) {
+    const ws = await inbox()
+    const run = ingest(ws, "jira", list, { now })
+    assert.deepEqual([run.added.length, run.attached.length], [1, 1])
+    const tasks = tasksOf(ws)
+    assert.equal(tasks.length, 1)
+    assert.ok(tasks[0].startsWith(`- TODO Work on ${first} `) && tasks[0].includes("[PRJ-3](") && tasks[0].includes("[PRJ-4]("), tasks[0])
+    assert.equal(run.attached[0].line, read(ws, "projects/Inbox.md").split("\n").indexOf(tasks[0]) + 1)
+  }
+
+  // An issue that covers a request and is covered by another issue: the chain joins when the inner one comes first.
+  const chain = async (list) => {
+    const ws = await inbox()
+    ingest(ws, "board", [request(5)], { now })
+    return [ws, ingest(ws, "jira", list, { now })]
+  }
+  const inner = issue("PRJ-4", { covers: [post(5)] })
+  const [one, first] = await chain([inner, issue("PRJ-3", { covers: [inner.url] })])
+  assert.deepEqual([first.added.length, first.attached.length, tasksOf(one).length], [0, 2, 1])
+  assert.equal(new Set(first.attached.map((item) => item.line)).size, 1, "both joined one line, and each knows it")
+  assert.equal(read(one, "projects/Inbox.md").split("\n")[first.attached[0].line - 1], tasksOf(one)[0])
+  // The other order has two tasks to choose from for the inner issue (the request's and the outer issue's line): a new line.
+  const [two, second] = await chain([issue("PRJ-3", { covers: [inner.url] }), inner])
+  assert.deepEqual([second.added.length, second.attached.length, tasksOf(two).length], [2, 0, 3])
+})
+
+test("a plain line is no work: an item of a source that brings plain lines joins nothing and takes no link", async () => {
+  const ws = await inbox()
+  ingest(ws, "board", [request(5)], { now })
+  const note = ingest(ws, "mentions", [{ id: "m1", title: "Seen", url: "https://board.example.com/m/1", covers: [post(5)] }], { now })
+  assert.deepEqual([note.attached.length, note.added.length], [0, 1])
+  assert.equal(tasksOf(ws).length, 1, "the plain line is no task, and the request's task is untouched")
+  assert.equal(read(ws, "projects/Inbox.md").split("\n").filter((line) => line.includes("Seen")).length, 1)
+  // A mention an issue stands for is no one's task either.
+  const later = ingest(ws, "jira", [issue("PRJ-1", { covers: ["https://board.example.com/m/1"] })], { now })
+  assert.deepEqual([later.attached.length, later.added.length], [0, 1])
+})
+
+test("only the very same link joins: a covers link to another part of a page is a new line, and so are two tasks or a held page", async (t) => {
+  const anchor = await inbox()
+  ingest(anchor, "board", [request(5)], { now })
+  const apart = ingest(anchor, "jira", [issue("PRJ-1", { covers: [`${post(5)}#comment_9`] })], { now })
+  assert.deepEqual([apart.attached.length, apart.added.length], [0, 1])
+
+  const two = await inbox()
+  ingest(two, "board", [request(5)], { now })
+  writeFileSync(join(two.graphDir, "projects/Inbox.md"), `${read(two, "projects/Inbox.md")}- TODO Same request [board](${post(5)})\n`)
+  const result = ingest(two, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.deepEqual([result.added.length, result.attached.length], [1, 0])
+  assert.equal(read(two, "projects/Inbox.md").split("\n").filter((line) => /PRJ-1/.test(line)).length, 1)
+
+  const ws = await inbox()
+  ingest(ws, "board", [request(5)], { now })
+  const before = process.env.EXCUDO_HOLD
+  process.env.EXCUDO_HOLD = "notes/projects/Inbox.md"
+  t.after(() => { if (before === undefined) delete process.env.EXCUDO_HOLD; else process.env.EXCUDO_HOLD = before })
+  const held = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.deepEqual([held.attached.length, held.added.length, held.held.map((item) => item.id)], [0, 0, ["PRJ-1"]])
+  assert.equal(read(ws, "projects/Inbox.md").includes("PRJ-1"), false)
+  delete process.env.EXCUDO_HOLD
+  assert.equal(ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now }).attached.length, 1, "the next collection joins it")
+})
+
+// A workspace under git for the sources check: `commit` saves everything and returns the commit.
+async function checked(sources) {
+  const ws = await inbox(sources)
+  ingest(ws, "board", [request(5)], { now })
+  const git = (...args) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: ws.root, encoding: "utf8" })
+  git("init", "-q")
+  writeFileSync(join(ws.root, ".gitignore"), ".excudo/\nnode_modules/\n")
+  const stateFile = join(ws.root, "sources.json")
+  const edit = (change) => { const state = JSON.parse(readFileSync(stateFile, "utf8")); change(state); writeFileSync(stateFile, JSON.stringify(state)) }
+  const commit = () => {
+    edit((state) => { if (state.jira) state.jira.fetchedAt = new Date().toISOString() })
+    git("add", "-A"); git("commit", "-qm", "step", "--allow-empty")
+    return git("rev-parse", "HEAD").stdout.trim()
+  }
+  // Items the engine took in during the work were first seen after the commit the check starts from.
+  const fresh = (...ids) => edit((state) => { for (const id of ids) state.jira.items[id].firstSeen = new Date(Date.now() + 60000).toISOString() })
+  const check = (...args) => spawnSync(process.execPath, [join(SKILLS_DIR, "excudo-sources", "scripts", "check.mjs"), "--source", "jira", ...args], { cwd: ws.root, encoding: "utf8", timeout: 60000 })
+  const page = join(ws.graphDir, "projects/Inbox.md")
+  return { ws, commit, fresh, check, page, edit }
+}
+
+test("the sources check fails only a fresh item apart from the one task of what it covers; everything else is a notice", async () => {
+  const { ws, commit, fresh, check, page } = await checked()
+  const since = commit()
+  // The chain in its other order: three tasks; PRJ-4 has two tasks to choose from, PRJ-3 one.
+  const inner = issue("PRJ-4", { covers: [post(5)] })
+  ingest(ws, "jira", [issue("PRJ-3", { covers: [inner.url] }), inner], { now })
+  assert.equal(tasksOf(ws).length, 3)
+  fresh("PRJ-3", "PRJ-4")
+  commit()
+  assert.equal(check().status, 0, "without --since nothing fails")
+  let result = check("--since", since)
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stdout, /✗ joined: .*jira PRJ-3/)
+  assert.doesNotMatch(result.stdout, /✗ joined: .*PRJ-4/, "two tasks stand for PRJ-4: a notice only")
+  // Merged the way the skill says (PRJ-3's link onto PRJ-4's task, its own line gone), the check passes.
+  writeFileSync(page, read(ws, "projects/Inbox.md").replace(/- TODO Work on PRJ-3.*\n/, "").replace(/(- TODO Work on PRJ-4 )/, `$1${jiraLink("PRJ-3")} `))
+  commit()
+  result = check("--since", since)
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /✓ joined/)
+})
+
+test("an item that was there before --since is only a notice, and an engine join of a new item does not turn it into a failure", async () => {
+  const { ws, commit, check, page, edit } = await checked()
+  writeFileSync(page, `${read(ws, "projects/Inbox.md")}- TODO Old work ${jiraLink("PRJ-8")}\n`)
+  edit((state) => { state.jira = { fetchedAt: now.toISOString(), complete: true, items: { "PRJ-8": { url: issue("PRJ-8").url, title: "Old work", done: false, noted: true, firstSeen: now.toISOString(), covers: [post(5)] } } } })
+  const since = commit()
+  // A new issue for the same request is joined to the request's task by the engine, which changes that line.
+  assert.equal(ingest(ws, "jira", [issue("PRJ-8", { covers: [post(5)] }), issue("PRJ-9", { covers: [post(5)] })], { now: new Date() }).attached.length, 1)
+  commit()
+  const result = check("--since", since)
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /✓ joined: Notice/)
+})
+
+test("the sources check finds tasks as the engine does: links on continuation lines count and code blocks do not", async () => {
+  const { ws, commit, check, page, edit } = await checked()
+  const since = commit()
+  // The request's link sits on a continuation line, and an example in a code block repeats it.
+  writeFileSync(page, read(ws, "projects/Inbox.md").replace(`- TODO Request 5 [board](${post(5)})`, `- TODO Request 5\n  see [board](${post(5)})`)
+    + `- TODO Work on PRJ-1 ${jiraLink("PRJ-1")}\n\n\`\`\`\n- TODO Example [board](${post(5)})\n\`\`\`\n`)
+  edit((state) => { state.jira = { fetchedAt: new Date().toISOString(), complete: true, items: { "PRJ-1": { url: issue("PRJ-1").url, title: "Work on PRJ-1", done: false, noted: true, firstSeen: new Date(Date.now() + 60000).toISOString(), covers: [post(5)] } } } })
+  commit()
+  const result = check("--since", since)
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stdout, /✗ joined: .*jira PRJ-1: projects\/Inbox.md:\d+, projects\/Inbox.md:\d+/, "the continuation link makes one target, the code block none")
+  assert.match(result.stdout, /✓ once/)
+})
+
+test("a join works on a page whose file name is not in NFC; the report names it in NFC", async () => {
+  const name = "Résumé"
+  const ws = await memo({ [`projects/${name}.md`]: `# ${name}\nOutside work waits here.\n` }, [joined, { ...requests, node: name.normalize("NFC") }])
+  ingest(ws, "board", [request(5)], { now })
+  const result = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)] })], { now })
+  assert.equal(result.attached.length, 1)
+  assert.equal(result.attached[0].to, `projects/${name.normalize("NFC")}.md`)
+  assert.ok(Number.isInteger(result.attached[0].line))
+  assert.equal(JSON.stringify(result.attached[0]).includes("file"), false, "the file system's path stays off the record")
+  assert.ok(read(ws, `projects/${name}.md`).includes(`${jiraLink("PRJ-1")} [board](${post(5)})`))
+})
+
+test("an item with a node the owner chose gets its own line there even when one task could take it, and the check only notes it", async () => {
+  const { ws, commit, fresh, check } = await checked()
+  const since = commit()
+  const result = ingest(ws, "jira", [issue("PRJ-1", { covers: [post(5)], node: "Inbox" })], { now })
+  assert.deepEqual([result.attached.length, result.added.length], [0, 1])
+  assert.equal(tasksOf(ws).length, 2)
+  assert.equal(JSON.parse(readFileSync(join(ws.root, "sources.json"), "utf8")).jira.items["PRJ-1"].node, "Inbox")
+  assert.throws(() => ingest(ws, "jira", [issue("PRJ-2", { covers: [post(5)], node: "Nowhere" })], { now }), /Nowhere/)
+  fresh("PRJ-1")
+  commit()
+  const run = check("--since", since)
+  assert.equal(run.status, 0, run.stdout)
+  assert.match(run.stdout, /✓ joined: Notice/)
+})

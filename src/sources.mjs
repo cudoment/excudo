@@ -39,7 +39,7 @@ export const NOTE_REMOVED = ["ask", "settle"]
 export const ITEM_FINISHED = ["ask", "settle"]
 /** A configured path: `~` is the home folder, a relative path starts at the workspace. */
 export const localPath = (ws, path) => resolve(ws.root, path.replace(/^~(?=\/|$)/, homedir()))
-const normalUrl = (url) => url.replace(/[.,;:!?]+$/, "").replace(/\/+$/, "")
+export const normalUrl = (url) => url.replace(/[.,;:!?]+$/, "").replace(/\/+$/, "")
 /** Every link an item has had; its memo line may still carry an older one. */
 const urlsOf = (item) => item.urls ?? [item.url]
 /** A link's host and path with every part that holds a number made general: the shape a source's items share. */
@@ -172,11 +172,13 @@ const definitionsOf = (lines) => new Map(lines.flatMap((line) => {
 const pageTexts = (ws) => new Map(walkGraph(ws).pages.map((page) => [page.rel, { page, text: readFileSync(page.path, "utf8") }]))
 
 /**
- * Open tasks by the links in their own text (the task line and its continuation lines): where the
- * memo still waits on an outside item. Code is no task, so an example in a code block does not count.
+ * The open tasks with the links in their own text (the task line and its continuation lines): path
+ * and line (from 1) of the task, its first line's text, its own text, and its links (normalised).
+ * Code is no task, so an example in a code block does not count. The collection and the sources check
+ * both find a task's links this way.
  */
-function openLinks(texts) {
-  const links = new Map()
+export function openTasks(texts) {
+  const found = []
   for (const [rel, { text }] of texts) {
     const lines = text.split("\n")
     const plain = prose(text).split("\n")
@@ -186,12 +188,23 @@ function openLinks(texts) {
       if (!OPEN.test(item.text)) continue
       const own = [...new Set([item.start, ...item.ownLines])].sort((a, b) => a - b)
       // content: the task's own text, so a changed continuation line is a changed question.
-      const place = { path: rel, line: item.start + 1, text: lines[item.start].trim(), content: own.map((i) => lines[i].trim()).join("\n") }
-      const found = new Set(linksIn(own.map((i) => plain[i]), definitions).map(normalUrl))
-      for (const url of found) {
-        if (!links.has(url)) links.set(url, [])
-        links.get(url).push(place)
-      }
+      found.push({ path: rel, line: item.start + 1, text: lines[item.start].trim(), content: own.map((i) => lines[i].trim()).join("\n"),
+        links: [...new Set(linksIn(own.map((i) => plain[i]), definitions).map(normalUrl))] })
+    }
+  }
+  return found
+}
+
+/** The open tasks of the graph, as `openTasks` lists them. */
+export const openTasksOf = (ws) => openTasks(pageTexts(ws)).map(({ path, line, text, links }) => ({ path, line, text, links }))
+
+/** Open tasks by the links in their own text: where the memo still waits on an outside item. */
+function openLinks(texts) {
+  const links = new Map()
+  for (const { links: found, ...place } of openTasks(texts)) {
+    for (const url of found) {
+      if (!links.has(url)) links.set(url, [])
+      links.get(url).push(place)
     }
   }
   return links
@@ -457,6 +470,43 @@ export function ingest(ws, name, input, options = {}) {
   return options.dryRun ? collectItems(ws, source, name, input, options) : withLock(join(ws.cacheDir, SOURCE_STATE), () => collectItems(ws, source, name, input, options), ws.labels.messages.locked)
 }
 
+/**
+ * The links of the tracked items that share one piece of work with `item`, for joining their tasks:
+ * `covered`, the links of the items `item` covers, and `covering`, the links of the items that cover
+ * `item`. Only an item of a source that brings tasks (a `marker` other than `""`) that the owner did
+ * not set aside counts: a link in `covers` that no such source tracks (an announcement the request
+ * came with) joins nothing. Links must be the same (`#…` parts included). `state` is what the sources
+ * have tracked, `own` the source `item` belongs to; the caller leaves out an item of a plain-line source.
+ */
+export function joinTargetsOf(ws, state, item, urls, own) {
+  const tasks = new Set(sourcesOf(ws).filter((source) => source.kind === "items" && source.marker !== "").map((source) => source.name))
+  const mine = new Set(urls.map(normalUrl))
+  const covers = new Set((item.covers ?? []).map(normalUrl))
+  const found = { covered: [], covering: [] }
+  for (const [name, record] of Object.entries(state)) {
+    if (!tasks.has(name)) continue
+    for (const [id, other] of Object.entries(record.items ?? {})) {
+      if (other.ignored || (name === own && id === item.id)) continue
+      if (urlsOf(other).some((url) => covers.has(normalUrl(url)))) found.covered.push(...urlsOf(other))
+      if ((other.covers ?? []).some((url) => mine.has(normalUrl(url)))) found.covering.push(...urlsOf(other))
+    }
+  }
+  return found
+}
+
+/**
+ * Puts `link` into a task's first line next to a link the task already has (one of `urls`): before it
+ * (`before`) or right after it. A task whose first line lacks those links takes it at the line's end.
+ */
+function joinLink(line, urls, link, before) {
+  const wanted = new Set(urls.map(normalUrl))
+  for (const match of line.matchAll(/\[[^\]]*\]\(\s*<?(https?:\/\/[^)\s>]+)[^)]*\)|<?https?:\/\/[^\s)>\]]+>?/g)) {
+    if (!wanted.has(normalUrl(match[1] ?? match[0].replace(/^<|>$/g, "")))) continue
+    return before ? `${line.slice(0, match.index)}${link} ${line.slice(match.index)}` : `${line.slice(0, match.index + match[0].length)} ${link}${line.slice(match.index + match[0].length)}`
+  }
+  return `${line.trimEnd()} ${link}`
+}
+
 function collectItems(ws, source, name, input, { dryRun = false, now = new Date() } = {}) {
   const items = readItems(ws, name, input)
   const { model } = prepare(ws)
@@ -474,11 +524,32 @@ function collectItems(ws, source, name, input, { dryRun = false, now = new Date(
   const previous = new Map(Object.entries(state[name]?.items ?? {}))
   const tracked = new Map(previous)
   const stamp = now.toISOString()
-  const result = { source: name, dryRun, added: [], known: 0, finished: 0, ignored: 0, skipped: [], closed: [], gone: [], held: [] }
+  const result = { source: name, dryRun, added: [], known: 0, finished: 0, ignored: 0, skipped: [], closed: [], gone: [], held: [], attached: [] }
   const held = heldFiles(ws)
   const targets = new Map()
+  // Lines of pages the collection changes in place (an item joined to a task the memo has), by path.
+  const edits = new Map()
+  const slots = new Map()
   // Two items may point at one page (two comments on a post); the memo gets that page once.
   const queued = new Set()
+  /** The one task (an open one in the memo, or a line this collection queued) that has a link of the item's covered or covering items, if there is exactly one. */
+  const joinOf = (item, urls, own) => {
+    // A plain line (a mention) is no work: it neither joins a task nor takes another's link.
+    if ((item.marker ?? source.marker) === "") return null
+    const { covered, covering } = joinTargetsOf(ws, { ...state, [own]: { items: Object.fromEntries(tracked) } }, item, urls, own)
+    const candidates = []
+    const gather = (wanted, before) => {
+      if (!wanted.length) return
+      const set = new Set(wanted.map(normalUrl))
+      for (const place of placesOf(open, wanted)) candidates.push({ key: `${place.path}:${place.line}`, place, abs: texts.get(place.path).page.path, line: place.line, links: wanted, before })
+      for (const [path, target] of targets) for (const entry of target.entries)
+        if (entry.task && urlsIn(entry.line).some((url) => set.has(normalUrl(url)))) candidates.push({ key: `${path}\n${entry.line}`, queued: true, path, entry, links: wanted, before })
+    }
+    gather(covered, true)
+    gather(covering, false)
+    const distinct = [...new Map(candidates.map((candidate) => [candidate.key, candidate])).values()]
+    return distinct.length === 1 ? distinct[0] : null
+  }
   for (const item of items) {
     const before = previous.get(item.id)
     const urls = [...new Set([...(before ? urlsOf(before) : []), item.url])]
@@ -488,7 +559,7 @@ function collectItems(ws, source, name, input, { dryRun = false, now = new Date(
     const record = (extra = {}) => tracked.set(item.id, { url: item.url, ...(urls.length > 1 ? { urls } : {}), title: item.title,
       ...(item.state === undefined ? {} : { state: item.state }), done: item.done, firstSeen: before?.firstSeen ?? stamp, lastSeen: stamp,
       ...(source.complete ? { listed: true } : {}), ...(noted ? { noted } : {}), ...(before?.ignored ? { ignored: true } : {}),
-      ...(item.covers ? { covers: item.covers } : {}), ...extra })
+      ...(item.covers ? { covers: item.covers } : {}), ...((item.node ?? before?.node) ? { node: item.node ?? before.node } : {}), ...extra })
     record()
     if (before?.ignored) { result.ignored++; continue }
     if (item.skip) { record({ ignored: true }); result.skipped.push({ id: item.id, title: item.title }); continue }
@@ -501,9 +572,43 @@ function collectItems(ws, source, name, input, { dryRun = false, now = new Date(
     }
     for (const url of urls) queued.add(normalUrl(url))
     record({ noted: true })
-    const place = placeOf(ws, source, item, model, isKnowledge)
     const keyed = source.key && new RegExp(`^(?:${source.key})$`).test(item.id)
     const marker = item.marker ?? source.marker
+    const link = `[${keyed ? item.id : source.label}](${item.url})`
+    // The item and an outside item it covers (or that covers it) are one piece of work: when exactly
+    // one open task or line queued by this collection has the other's link, the item joins it.
+    // A node the owner chose is the placement: the item gets its own line there.
+    const meet = item.node ? null : joinOf(item, urls, name)
+    if (meet) {
+      const path = meet.queued ? meet.path : meet.abs
+      if (heldPath(ws, path, held)) {
+        if (before) tracked.set(item.id, before)
+        else tracked.delete(item.id)
+        for (const url of urls) queued.delete(normalUrl(url))
+        result.held.push({ id: item.id, title: item.title, url: item.url, to: relative(ws.graphDir, path).normalize("NFC") })
+        continue
+      }
+      const attached = { id: item.id, title: item.title, url: item.url, to: relative(ws.graphDir, path).normalize("NFC"), line: meet.line ?? null, with: link }
+      if (meet.queued) {
+        meet.entry.line = joinLink(meet.entry.line, meet.links, link, meet.before)
+        attached.entry = meet.entry
+      } else {
+        if (!edits.has(path)) edits.set(path, readFileSync(path, "utf8").split("\n"))
+        const lines = edits.get(path)
+        lines[meet.line - 1] = joinLink(lines[meet.line - 1], meet.links, link, meet.before)
+        // Items joined to one line share it, so each finds the line where it ends up.
+        const slot = slots.get(`${path}\n${meet.line}`) ?? slots.set(`${path}\n${meet.line}`, {}).get(`${path}\n${meet.line}`)
+        slot.text = lines[meet.line - 1]
+        attached.slot = slot
+        // Its links stand for the task now, so an item that comes later sees them there.
+        for (const url of urls) { const key = normalUrl(url); open.set(key, [...(open.get(key) ?? []), meet.place]) }
+      }
+      // The page as the file system names it (`to` is the NFC form for reports); kept off the reported record.
+      Object.defineProperty(attached, "file", { value: path, enumerable: false, configurable: true })
+      result.attached.push(attached)
+      continue
+    }
+    const place = placeOf(ws, source, item, model, isKnowledge)
     const line = `- ${marker ? `${marker} ` : ""}${item.title} [${keyed ? item.id : source.label}](${item.url})`
     const path = place.journal ? existingPath(join(ws.graphDir, "journals", `${journalName(ws, now)}.md`)) : join(ws.graphDir, model.docs.get(place.node).sourcePath)
     // A page someone else is changing (held by a scheduled run) is not written: the item is not taken,
@@ -515,9 +620,12 @@ function collectItems(ws, source, name, input, { dryRun = false, now = new Date(
       result.held.push({ id: item.id, title: item.title, url: item.url, to: relative(ws.graphDir, path).normalize("NFC") })
       continue
     }
-    if (!targets.has(path)) targets.set(path, { journal: Boolean(place.journal), lines: [] })
-    targets.get(path).lines.push(line)
-    result.added.push({ id: item.id, title: item.title, url: item.url, to: relative(ws.graphDir, path).normalize("NFC"), reason: place.reason, line })
+    if (!targets.has(path)) targets.set(path, { journal: Boolean(place.journal), entries: [] })
+    const entry = { id: item.id, title: item.title, url: item.url, to: relative(ws.graphDir, path).normalize("NFC"), reason: place.reason, line }
+    // Whether the line is a task (not a plain line); kept off the reported entry.
+    Object.defineProperty(entry, "task", { value: Boolean(marker), enumerable: false })
+    targets.get(path).entries.push(entry)
+    result.added.push(entry)
   }
   if (source.complete) {
     // A complete listing tells what is gone; remember it per item, so review can ask about it later.
@@ -546,9 +654,22 @@ function collectItems(ws, source, name, input, { dryRun = false, now = new Date(
   }
   const after = { ...state, [name]: { fetchedAt: stamp, complete: source.complete, items: Object.fromEntries(tracked) } }
   if (!dryRun) {
-    for (const [path, target] of targets) target.journal ? appendToJournal(path, target.lines) : insertIntoNode(ws, path, target.lines)
+    for (const [path, lines] of edits) writeAtomic(path, lines.join("\n"))
+    for (const [path, target] of targets) {
+      const lines = target.entries.map((entry) => entry.line)
+      target.journal ? appendToJournal(path, lines) : insertIntoNode(ws, path, lines)
+    }
+    // The line numbers as the pages stand once everything is written.
+    for (const item of result.attached) {
+      const path = item.file
+      const lines = readFileSync(path, "utf8").split("\n")
+      const text = item.slot?.text ?? item.entry.line
+      const at = lines.flatMap((line, i) => line === text ? [i + 1] : []).sort((a, b) => Math.abs(a - (item.line ?? 0)) - Math.abs(b - (item.line ?? 0)))[0]
+      if (at) item.line = at
+    }
     writeAtomic(join(ws.root, SOURCE_STATE), `${JSON.stringify(after, null, 2)}\n`)
   }
+  for (const item of result.attached) { delete item.slot; delete item.entry; delete item.file }
   // Settle on the pages as they are now, with what every source last told, this one included.
   result.settled = source.finished === "settle" ? settleFinished(ws, after, dryRun ? texts : pageTexts(ws), { dryRun }) : []
   const gone = new Set(result.settled.map((item) => `${item.path}\n${item.text}`))

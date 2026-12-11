@@ -598,10 +598,11 @@ async function main() {
       if (values.json) { console.log(JSON.stringify(result, null, 2)); return 0 }
       const where = (places) => places.map((place) => `${place.path}:${place.line}`).join(", ")
       for (const item of result.added) console.log(format(m["ingest-added"], item))
+      for (const item of result.attached) console.log(format(m["ingest-attached"], { ...item, line: item.line ?? "?" }))
       for (const item of result.settled) console.log(format(m["ingest-settled"], { ...item, place: `${item.path}:${item.line}` }))
       for (const item of result.closed) console.log(format(m["ingest-closed"], { ...item, places: where(item.places) }))
       for (const item of result.gone) console.log(format(m["ingest-gone"], { ...item, places: where(item.places) }))
-      console.log(format(m["ingest-summary"], { name: result.source, added: result.added.length, known: result.known, finished: result.finished,
+      console.log(format(m["ingest-summary"], { name: result.source, added: result.added.length, attached: result.attached.length, known: result.known, finished: result.finished,
         skipped: result.skipped.length, settled: result.settled.length, closed: result.closed.length, gone: result.gone.length }))
       if (result.dryRun) console.log(m["ingest-dry-run"])
       return 0

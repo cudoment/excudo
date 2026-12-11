@@ -9,11 +9,11 @@ import { parseArgs } from "node:util"
 import * as engine from "./index.mjs"
 import { renderTemplate } from "./init.mjs"
 import { copiedPassages, requestState } from "./requests.mjs"
-import { readSourceState, urlsIn } from "./sources.mjs"
+import { joinTargetsOf, normalUrl, openTasksOf, readSourceState, urlsIn } from "./sources.mjs"
 import { linkTargets } from "./dialects/logseq.mjs"
 import { heldFiles, holdSpecs } from "./git.mjs"
 
-export { engine, copiedPassages, requestState, readSourceState, urlsIn, linkTargets }
+export { engine, copiedPassages, requestState, readSourceState, urlsIn, normalUrl, joinTargetsOf, openTasksOf, linkTargets }
 
 /** An error in how the script was called: exit code 2 with the usage. */
 export class UsageError extends Error {}

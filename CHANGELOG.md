@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.0
+
+### Mirror
+
+- Write a board again in the list's shape when it holds item marker lines
+- Read and write an export part the way a note is, take an item marker on boards, and drop marker-only lines
+
+### Release
+
+- Raise the install ranges to 0.11.0
+
+### Sources
+
+- Keep the node an owner chose for an item across later collections
+- Keep an item the owner placed in a node out of joins and note it in the joined check
+- Join through a page's real path and tell an unmergeable joined failure to the owner
+- Fail the joined check only for a fresh item and find tasks the way the engine does
+- Keep plain lines out of joins, count both directions in the joined check, and treat older pairs as a notice
+- Join only the tasks of tracked task items, share the join rule with the check, and fix the notes of the joined line
+- Join an item to the open task that has a link it covers, or that covers it, instead of adding a second line
+
 ## 0.10.0
 
 ### Owner action

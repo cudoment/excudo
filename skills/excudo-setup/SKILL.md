@@ -84,7 +84,7 @@ Follow the first incomplete step from the report.
 2. For a new workspace, ask its location and language (`en` or `ko`) if unknown. Install once:
 
    ```sh
-   npx -y excudo@^0.10.0 init <folder> --locale <en|ko>
+   npx -y excudo@^0.11.0 init <folder> --locale <en|ko>
    ```
 
    If `EXCUDO_PACKAGE` is set, use its local folder or tarball instead:
